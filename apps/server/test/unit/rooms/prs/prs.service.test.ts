@@ -10,13 +10,17 @@ import { redis } from '@/lib/redis.js';
 import {
   createPullRequestReview as ghCreateReview,
   getPullRequest,
+  listPullRequestCommits as ghListCommits,
+  listPullRequestFiles as ghListFiles,
   listPullRequestReviews as ghListReviews,
   listPullRequests as ghListPullRequests,
   mergePullRequest as ghMergePullRequest,
 } from '@/services/github/github.service.js';
 import {
   createPullRequestReview,
+  getPullRequestCommits,
   getPullRequestDetail,
+  getPullRequestFiles,
   getPullRequests,
   invalidatePullRequestListCache,
   mergePullRequest,
@@ -34,6 +38,8 @@ vi.mock('@/services/github/github.service.js', () => ({
   getPullRequest: vi.fn(),
   listPullRequests: vi.fn(),
   listPullRequestReviews: vi.fn(),
+  listPullRequestFiles: vi.fn(),
+  listPullRequestCommits: vi.fn(),
   mergePullRequest: vi.fn(),
   createPullRequestReview: vi.fn(),
 }));
@@ -54,6 +60,10 @@ const ghReview = ghCreateReview as any;
 const ghList = ghListPullRequests as any;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const ghReviews = ghListReviews as any;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const ghFiles = ghListFiles as any;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const ghCommits = ghListCommits as any;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const r = redis as any;
 
@@ -581,5 +591,201 @@ describe('invalidatePullRequestListCache', () => {
     await invalidatePullRequestListCache('owner', 'repo');
 
     expect(r.del).not.toHaveBeenCalled();
+  });
+});
+
+describe('getPullRequestFiles', () => {
+  // octokit pulls.listFiles 응답 중 사용하는 필드만 담은 가짜 파일
+  const fakeFile = {
+    filename: 'src/app.ts',
+    status: 'modified',
+    additions: 12,
+    deletions: 3,
+    changes: 15,
+    patch: '@@ -1,3 +1,4 @@ ...',
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    db.roomMember.findFirst.mockResolvedValue({ id: 'membership-1' });
+    db.room.findUnique.mockResolvedValue({
+      id: ROOM_ID,
+      repos: [{ fullName: 'owner/repo' }],
+    });
+    db.user.findUnique.mockResolvedValue({ accessToken: 'gh-token' });
+    ghFiles.mockResolvedValue([fakeFile]);
+  });
+
+  it('정상: 변경 파일을 응답 형식으로 매핑한다 (include_patch=true)', async () => {
+    const res = await getPullRequestFiles(USER_ID, ROOM_ID, PULL_NUMBER, {
+      page: 1,
+      limit: 30,
+      include_patch: true,
+    });
+
+    expect(ghFiles).toHaveBeenCalledWith(
+      'gh-token',
+      'owner',
+      'repo',
+      PULL_NUMBER,
+      1,
+      30,
+    );
+    expect(res.files).toEqual([
+      {
+        filename: 'src/app.ts',
+        status: 'modified',
+        additions: 12,
+        deletions: 3,
+        changes: 15,
+        previous_filename: null,
+        patch: '@@ -1,3 +1,4 @@ ...',
+      },
+    ]);
+    expect(res.pagination).toEqual({ page: 1, limit: 30, has_more: false });
+  });
+
+  it('include_patch=false 면 patch 를 제외한다', async () => {
+    const res = await getPullRequestFiles(USER_ID, ROOM_ID, PULL_NUMBER, {
+      page: 1,
+      limit: 30,
+      include_patch: false,
+    });
+
+    expect(res.files[0]).not.toHaveProperty('patch');
+  });
+
+  it('renamed 파일은 previous_filename 을 채운다', async () => {
+    ghFiles.mockResolvedValue([
+      { ...fakeFile, status: 'renamed', previous_filename: 'src/old.ts' },
+    ]);
+
+    const res = await getPullRequestFiles(USER_ID, ROOM_ID, PULL_NUMBER, {
+      page: 1,
+      limit: 30,
+      include_patch: true,
+    });
+
+    expect(res.files[0].previous_filename).toBe('src/old.ts');
+  });
+
+  it('반환 개수가 limit 과 같으면 has_more=true', async () => {
+    ghFiles.mockResolvedValue([fakeFile, fakeFile]);
+
+    const res = await getPullRequestFiles(USER_ID, ROOM_ID, PULL_NUMBER, {
+      page: 1,
+      limit: 2,
+      include_patch: true,
+    });
+
+    expect(res.pagination.has_more).toBe(true);
+  });
+
+  it('멤버가 아니면 ROOM_MEMBER_NOT_FOUND (GitHub 호출 안 함)', async () => {
+    db.roomMember.findFirst.mockResolvedValue(null);
+    await expect(
+      getPullRequestFiles(USER_ID, ROOM_ID, PULL_NUMBER, {
+        page: 1,
+        limit: 30,
+        include_patch: true,
+      }),
+    ).rejects.toMatchObject({ code: 'ROOM_MEMBER_NOT_FOUND' });
+    expect(ghFiles).not.toHaveBeenCalled();
+  });
+
+  it('GitHub 에서 PR 을 못 찾으면 PR_NOT_FOUND 전파', async () => {
+    const { AppError } = await import('@/errors/AppError.js');
+    ghFiles.mockRejectedValue(new AppError('PR_NOT_FOUND'));
+    await expect(
+      getPullRequestFiles(USER_ID, ROOM_ID, PULL_NUMBER, {
+        page: 1,
+        limit: 30,
+        include_patch: true,
+      }),
+    ).rejects.toMatchObject({ code: 'PR_NOT_FOUND' });
+  });
+});
+
+describe('getPullRequestCommits', () => {
+  // octokit pulls.listCommits 응답 중 사용하는 필드만 담은 가짜 커밋
+  const fakeCommit = {
+    sha: 'abc123',
+    commit: {
+      message: 'feat: PR diff 조회 API',
+      author: { date: '2026-06-18T00:00:00.000Z' },
+    },
+    author: { login: 'tkdgh7063', avatar_url: 'https://avatar/1' },
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    db.roomMember.findFirst.mockResolvedValue({ id: 'membership-1' });
+    db.room.findUnique.mockResolvedValue({
+      id: ROOM_ID,
+      repos: [{ fullName: 'owner/repo' }],
+    });
+    db.user.findUnique.mockResolvedValue({ accessToken: 'gh-token' });
+    ghCommits.mockResolvedValue([fakeCommit]);
+  });
+
+  it('정상: 커밋을 응답 형식으로 매핑한다', async () => {
+    const res = await getPullRequestCommits(USER_ID, ROOM_ID, PULL_NUMBER, {
+      page: 1,
+      limit: 30,
+    });
+
+    expect(ghCommits).toHaveBeenCalledWith(
+      'gh-token',
+      'owner',
+      'repo',
+      PULL_NUMBER,
+      1,
+      30,
+    );
+    expect(res.commits).toEqual([
+      {
+        sha: 'abc123',
+        message: 'feat: PR diff 조회 API',
+        author: {
+          github_username: 'tkdgh7063',
+          avatar_url: 'https://avatar/1',
+        },
+        authored_at: '2026-06-18T00:00:00.000Z',
+      },
+    ]);
+    expect(res.pagination).toEqual({ page: 1, limit: 30, has_more: false });
+  });
+
+  it('author 가 없으면(매칭 안 된 커밋) author=null', async () => {
+    ghCommits.mockResolvedValue([{ ...fakeCommit, author: null }]);
+
+    const res = await getPullRequestCommits(USER_ID, ROOM_ID, PULL_NUMBER, {
+      page: 1,
+      limit: 30,
+    });
+
+    expect(res.commits[0].author).toBeNull();
+  });
+
+  it('멤버가 아니면 ROOM_MEMBER_NOT_FOUND (GitHub 호출 안 함)', async () => {
+    db.roomMember.findFirst.mockResolvedValue(null);
+    await expect(
+      getPullRequestCommits(USER_ID, ROOM_ID, PULL_NUMBER, {
+        page: 1,
+        limit: 30,
+      }),
+    ).rejects.toMatchObject({ code: 'ROOM_MEMBER_NOT_FOUND' });
+    expect(ghCommits).not.toHaveBeenCalled();
+  });
+
+  it('GitHub 에서 PR 을 못 찾으면 PR_NOT_FOUND 전파', async () => {
+    const { AppError } = await import('@/errors/AppError.js');
+    ghCommits.mockRejectedValue(new AppError('PR_NOT_FOUND'));
+    await expect(
+      getPullRequestCommits(USER_ID, ROOM_ID, PULL_NUMBER, {
+        page: 1,
+        limit: 30,
+      }),
+    ).rejects.toMatchObject({ code: 'PR_NOT_FOUND' });
   });
 });

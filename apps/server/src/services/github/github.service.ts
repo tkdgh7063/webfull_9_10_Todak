@@ -506,6 +506,58 @@ export async function createPullRequestReview(
   }
 }
 
+// PR 변경 파일 목록 (파일별 추가/삭제/상태 + diff patch). 큰 PR 대비 페이지네이션.
+export async function listPullRequestFiles(
+  accessToken: string,
+  owner: string,
+  repo: string,
+  pullNumber: number,
+  page: number = 1,
+  perPage: number = 30,
+) {
+  const octokit = createGithubClient(accessToken);
+
+  try {
+    const { data } = await octokit.pulls.listFiles({
+      owner,
+      repo,
+      pull_number: pullNumber,
+      page,
+      per_page: perPage,
+    });
+
+    return data;
+  } catch (err) {
+    mapGithubError(err, { 404: 'PR_NOT_FOUND' });
+  }
+}
+
+// PR 커밋 목록 (sha/메시지/작성자). 큰 PR 대비 페이지네이션.
+export async function listPullRequestCommits(
+  accessToken: string,
+  owner: string,
+  repo: string,
+  pullNumber: number,
+  page: number = 1,
+  perPage: number = 30,
+) {
+  const octokit = createGithubClient(accessToken);
+
+  try {
+    const { data } = await octokit.pulls.listCommits({
+      owner,
+      repo,
+      pull_number: pullNumber,
+      page,
+      per_page: perPage,
+    });
+
+    return data;
+  } catch (err) {
+    mapGithubError(err, { 404: 'PR_NOT_FOUND' });
+  }
+}
+
 // ─── Issue Comments ──────────────────────────────────────────────────────────
 
 export async function listIssueComments(

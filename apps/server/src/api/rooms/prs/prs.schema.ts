@@ -148,6 +148,117 @@ export const PullRequestDetailResponseSchema = registry.register(
   }),
 );
 
+// PR 변경 파일 조회 쿼리 (페이지네이션 + diff patch 포함 여부)
+export const GetPullRequestFilesQuerySchema = z.object({
+  page: z.coerce.number().int().positive().optional().default(1).openapi({
+    description: '페이지 번호 (기본값 1)',
+    example: 1,
+  }),
+  limit: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(100)
+    .optional()
+    .default(30)
+    .openapi({
+      description: '페이지당 개수 (기본값 30, 최대 100)',
+      example: 30,
+    }),
+  include_patch: z
+    .enum(['true', 'false'])
+    .optional()
+    .default('true')
+    .openapi({
+      description:
+        'diff(patch) 포함 여부 (기본 true). 큰 PR 은 false 로 통계만 조회',
+      example: 'true',
+    })
+    .transform(value => value === 'true'),
+});
+
+export type GetPullRequestFilesQuery = z.infer<
+  typeof GetPullRequestFilesQuerySchema
+>;
+
+// PR 커밋 조회 쿼리 (페이지네이션)
+export const GetPullRequestCommitsQuerySchema = z.object({
+  page: z.coerce.number().int().positive().optional().default(1).openapi({
+    description: '페이지 번호 (기본값 1)',
+    example: 1,
+  }),
+  limit: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(100)
+    .optional()
+    .default(30)
+    .openapi({
+      description: '페이지당 개수 (기본값 30, 최대 100)',
+      example: 30,
+    }),
+});
+
+export type GetPullRequestCommitsQuery = z.infer<
+  typeof GetPullRequestCommitsQuerySchema
+>;
+
+const PaginationResponseSchema = z.object({
+  page: z.number().openapi({ example: 1 }),
+  limit: z.number().openapi({ example: 30 }),
+  has_more: z.boolean().openapi({ example: false }),
+});
+
+export const PullRequestFilesResponseSchema = registry.register(
+  'PullRequestFiles',
+  z.object({
+    files: z.array(
+      z.object({
+        filename: z.string().openapi({ example: 'src/app.ts' }),
+        // added | modified | removed | renamed | copied | changed | unchanged
+        status: z.string().openapi({ example: 'modified' }),
+        additions: z.number().openapi({ example: 12 }),
+        deletions: z.number().openapi({ example: 3 }),
+        changes: z.number().openapi({ example: 15 }),
+        previous_filename: z.string().nullable().openapi({ example: null }),
+        // include_patch=false 면 생략됨. 바이너리/대용량 파일이면 null
+        patch: z
+          .string()
+          .nullable()
+          .optional()
+          .openapi({ example: '@@ -1,3 +1,4 @@ ...' }),
+      }),
+    ),
+    pagination: PaginationResponseSchema,
+  }),
+);
+
+export const PullRequestCommitsResponseSchema = registry.register(
+  'PullRequestCommits',
+  z.object({
+    commits: z.array(
+      z.object({
+        sha: z.string().openapi({ example: '4c2646c7d1e76efe...' }),
+        message: z.string().openapi({ example: 'feat: PR diff 조회 API' }),
+        author: z
+          .object({
+            github_username: z.string().openapi({ example: 'tkdgh7063' }),
+            avatar_url: z.string().nullable().openapi({
+              example: 'https://avatars.githubusercontent.com/u/1?v=4',
+            }),
+          })
+          .nullable(),
+        authored_at: z
+          .string()
+          .nullable()
+          .openapi({ example: '2026-06-18T00:00:00.000Z' }),
+      }),
+    ),
+    pagination: PaginationResponseSchema,
+  }),
+);
+
 export const MergePullRequestBodySchema = z.object({
   merge_method: z
     .enum(['merge', 'squash', 'rebase'])

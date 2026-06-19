@@ -3,7 +3,9 @@ import { Response, NextFunction } from 'express';
 import { AppError } from '../../../errors/AppError.js';
 import {
   createPullRequestReview,
+  getPullRequestCommits,
   getPullRequestDetail,
+  getPullRequestFiles,
   getPullRequests,
   mergePullRequest,
 } from '../../../services/rooms/prs/prs.service.js';
@@ -11,7 +13,9 @@ import { AuthenticatedRequest } from '../../../types/index.js';
 
 import {
   CreatePullRequestReviewBody,
+  GetPullRequestCommitsQuery,
   GetPullRequestDetailParams,
+  GetPullRequestFilesQuery,
   GetPullRequestsQuery,
   MergePullRequestBody,
 } from './prs.schema.js';
@@ -67,6 +71,62 @@ export async function getPullRequestDetailHandler(
     const pullRequest = await getPullRequestDetail(userId, roomId, pullNumber);
 
     res.status(200).json({ success: true, data: pullRequest });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getPullRequestFilesHandler(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction,
+) {
+  try {
+    const userId = req.user?.id;
+    if (userId === undefined) {
+      throw new AppError('UNAUTHORIZED');
+    }
+
+    const { roomId, pullNumber } =
+      req.params as unknown as GetPullRequestDetailParams;
+    const query = req.query as unknown as GetPullRequestFilesQuery;
+
+    const { files, pagination } = await getPullRequestFiles(
+      userId,
+      roomId,
+      pullNumber,
+      query,
+    );
+
+    res.status(200).json({ success: true, data: { files, pagination } });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getPullRequestCommitsHandler(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction,
+) {
+  try {
+    const userId = req.user?.id;
+    if (userId === undefined) {
+      throw new AppError('UNAUTHORIZED');
+    }
+
+    const { roomId, pullNumber } =
+      req.params as unknown as GetPullRequestDetailParams;
+    const query = req.query as unknown as GetPullRequestCommitsQuery;
+
+    const { commits, pagination } = await getPullRequestCommits(
+      userId,
+      roomId,
+      pullNumber,
+      query,
+    );
+
+    res.status(200).json({ success: true, data: { commits, pagination } });
   } catch (err) {
     next(err);
   }

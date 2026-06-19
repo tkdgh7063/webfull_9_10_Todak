@@ -4,11 +4,15 @@ import { registry } from '../../../schema/openapi.js';
 
 import {
   CreatePullRequestReviewBodySchema,
+  GetPullRequestCommitsQuerySchema,
   GetPullRequestDetailParamsSchema,
+  GetPullRequestFilesQuerySchema,
   GetPullRequestsQuerySchema,
   MergePullRequestBodySchema,
   MergePullRequestResponseSchema,
+  PullRequestCommitsResponseSchema,
   PullRequestDetailResponseSchema,
+  PullRequestFilesResponseSchema,
   PullRequestResponseSchema,
   PullRequestReviewResponseSchema,
 } from './prs.schema.js';
@@ -149,6 +153,97 @@ registry.registerPath({
       'GITHUB_SCOPE_REQUIRED',
       'GitHub 권한 동의가 필요합니다.',
     ),
+    404: errorResponse(
+      'PR/룸/멤버/레포를 찾을 수 없음',
+      'PR_NOT_FOUND',
+      'Pull Request를 찾을 수 없습니다.',
+    ),
+    502: errorResponse(
+      'GitHub API 오류',
+      'GITHUB_API_ERROR',
+      'GitHub API 오류가 발생했습니다.',
+    ),
+  },
+});
+
+// ─── GET /rooms/:roomId/prs/:pullNumber/files ──────────────────────────────
+registry.registerPath({
+  method: 'get',
+  path: '/rooms/{roomId}/prs/{pullNumber}/files',
+  tags: ['PRs'],
+  summary: 'PR 변경 파일 목록 조회',
+  description:
+    '룸 레포지토리의 특정 PR 변경 파일 목록을 조회합니다. 파일별 추가/삭제/상태와 ' +
+    'diff(patch)를 제공하며, 큰 PR 대비 페이지네이션을 지원합니다. ' +
+    'include_patch=false 면 patch 를 제외하고 통계만 반환합니다. 룸 멤버만 호출 가능합니다.',
+  security: [{ bearerAuth: [] }],
+  request: {
+    params: GetPullRequestDetailParamsSchema,
+    query: GetPullRequestFilesQuerySchema,
+  },
+  responses: {
+    200: {
+      description: 'PR 변경 파일 조회 성공',
+      content: {
+        'application/json': {
+          schema: z.object({
+            success: z.literal(true),
+            data: PullRequestFilesResponseSchema,
+          }),
+        },
+      },
+    },
+    400: errorResponse(
+      '요청 형식이 올바르지 않음',
+      'BAD_REQUEST',
+      '요청 형식이 올바르지 않습니다.',
+    ),
+    401: githubReauth401,
+    404: errorResponse(
+      'PR/룸/멤버/레포를 찾을 수 없음',
+      'PR_NOT_FOUND',
+      'Pull Request를 찾을 수 없습니다.',
+    ),
+    502: errorResponse(
+      'GitHub API 오류',
+      'GITHUB_API_ERROR',
+      'GitHub API 오류가 발생했습니다.',
+    ),
+  },
+});
+
+// ─── GET /rooms/:roomId/prs/:pullNumber/commits ────────────────────────────
+registry.registerPath({
+  method: 'get',
+  path: '/rooms/{roomId}/prs/{pullNumber}/commits',
+  tags: ['PRs'],
+  summary: 'PR 커밋 목록 조회',
+  description:
+    '룸 레포지토리의 특정 PR 커밋 목록을 조회합니다. 커밋 sha/메시지/작성자를 ' +
+    '제공하며, 큰 PR 대비 페이지네이션을 지원합니다. 룸 멤버만 호출 가능합니다.',
+  security: [{ bearerAuth: [] }],
+  request: {
+    params: GetPullRequestDetailParamsSchema,
+    query: GetPullRequestCommitsQuerySchema,
+  },
+  responses: {
+    200: {
+      description: 'PR 커밋 조회 성공',
+      content: {
+        'application/json': {
+          schema: z.object({
+            success: z.literal(true),
+            data: PullRequestCommitsResponseSchema,
+          }),
+        },
+      },
+    },
+    400: errorResponse(
+      '요청 형식이 올바르지 않음',
+      'BAD_REQUEST',
+      '요청 형식이 올바르지 않습니다.',
+    ),
+    401: githubReauth401,
     404: errorResponse(
       'PR/룸/멤버/레포를 찾을 수 없음',
       'PR_NOT_FOUND',

@@ -1,5 +1,7 @@
 import type {
   CreatePullRequestReviewBody,
+  GetPullRequestCommitsQuery,
+  GetPullRequestFilesQuery,
   GetPullRequestsQuery,
   MergePullRequestBody,
 } from '../../../api/rooms/prs/prs.schema.js';
@@ -7,6 +9,8 @@ import { redis } from '../../../lib/redis.js';
 import {
   createPullRequestReview as createPullRequestReviewOnGithub,
   getPullRequest,
+  listPullRequestCommits,
+  listPullRequestFiles,
   listPullRequestReviews,
   listPullRequests,
   mergePullRequest as mergePullRequestOnGithub,
@@ -351,5 +355,90 @@ export async function createPullRequestReview(
     review_id: result.id,
     state: result.state,
     submitted_at: result.submittedAt,
+  };
+}
+
+// 룸(프로젝트) 레포의 PR 변경 파일 목록 조회 (diff patch 포함/제외 선택)
+export async function getPullRequestFiles(
+  userId: string,
+  roomId: string,
+  pullNumber: number,
+  query: GetPullRequestFilesQuery,
+) {
+  const { accessToken, owner, repoName } = await getRoomRepoContext(
+    roomId,
+    userId,
+  );
+
+  const { page, limit, include_patch } = query;
+
+  const files = await listPullRequestFiles(
+    accessToken,
+    owner,
+    repoName,
+    pullNumber,
+    page,
+    limit,
+  );
+
+  return {
+    files: files.map(file => {
+      const mapped = {
+        filename: file.filename,
+        status: file.status,
+        additions: file.additions,
+        deletions: file.deletions,
+        changes: file.changes,
+        // 이름이 바뀐(renamed) 파일의 이전 경로 (없으면 null)
+        previous_filename: file.previous_filename ?? null,
+      };
+
+      /*
+       * patch(diff)는 큰 PR 에서 응답을 크게 키우므로 include_patch=false 면 키 자체를 제외(통계만).
+       * 바이너리/초대용량 파일은 GitHub 가 patch 를 생략하기도 함(그 경우 null).
+       */
+      return include_patch ? { ...mapped, patch: file.patch ?? null } : mapped;
+    }),
+    pagination: { page, limit, has_more: files.length === limit },
+  };
+}
+
+// 룸(프로젝트) 레포의 PR 커밋 목록 조회
+export async function getPullRequestCommits(
+  userId: string,
+  roomId: string,
+  pullNumber: number,
+  query: GetPullRequestCommitsQuery,
+) {
+  const { accessToken, owner, repoName } = await getRoomRepoContext(
+    roomId,
+    userId,
+  );
+
+  const { page, limit } = query;
+
+  const commits = await listPullRequestCommits(
+    accessToken,
+    owner,
+    repoName,
+    pullNumber,
+    page,
+    limit,
+  );
+
+  return {
+    commits: commits.map(commit => ({
+      sha: commit.sha,
+      message: commit.commit.message,
+      // GitHub 계정과 매칭된 작성자(없으면 null) — 커밋 author 메타와 별개
+      author: commit.author
+        ? {
+            github_username: commit.author.login,
+            avatar_url: commit.author.avatar_url,
+          }
+        : null,
+      authored_at: commit.commit.author?.date ?? null,
+    })),
+    pagination: { page, limit, has_more: commits.length === limit },
   };
 }
