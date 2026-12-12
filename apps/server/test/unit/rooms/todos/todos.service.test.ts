@@ -385,6 +385,107 @@ describe('createTodos', () => {
     expect(closeIssue).not.toHaveBeenCalled();
     expect(result[0].github_issue_number).toBe(42);
   });
+
+  /*
+   * 부분 실패 보상 범위: 항목별 저장이라 k 번째 저장이 실패해도 앞선 Todo 는 DB 에 남는다.
+   * 보상(close)은 DB 에 저장되지 않은 이슈에만 해야 GitHub-DB 가 1:1 로 유지된다.
+   */
+  function setupIssuedRoom() {
+    db.roomMember.findFirst.mockResolvedValue({ id: 'rm-1' });
+    db.room.findUnique.mockResolvedValue({
+      id: ROOM_ID,
+      repos: [{ id: REPO_ID, fullName: 'jiyun/todak' }],
+    });
+    db.user.findUnique.mockResolvedValue({ accessToken: 'gho_token' });
+  }
+
+  function savedTodo(issueNumber: number) {
+    return {
+      id: `todo-${issueNumber}`,
+      roomId: ROOM_ID,
+      repoId: REPO_ID,
+      title: `할 일 ${issueNumber}`,
+      body: null,
+      labels: [],
+      assigneeId: null,
+      minutesId: null,
+      githubIssueNumber: issueNumber,
+      isDone: false,
+      createdAt: new Date('2026-05-18T14:02:00.000Z'),
+    };
+  }
+
+  it('부분 실패: k 번째 저장이 실패하면 저장되지 않은 이슈만 닫는다', async () => {
+    setupIssuedRoom();
+    vi.mocked(createIssue)
+      .mockResolvedValueOnce(1)
+      .mockResolvedValueOnce(2)
+      .mockResolvedValueOnce(3);
+    vi.mocked(closeIssue).mockResolvedValue(undefined);
+    vi.mocked(getRoomMemberIds).mockResolvedValue([]);
+
+    // 1번 저장 성공, 2번은 P2002 가 아닌 DB 에러로 실패 → 3번은 시도되지 않음
+    db.todo.create
+      .mockResolvedValueOnce(savedTodo(1))
+      .mockRejectedValueOnce(new Error('connection reset'));
+
+    const issued = { ...baseTodo, create_issue: true };
+    await expect(
+      createTodos(USER_ID, ROOM_ID, { todos: [issued, issued, issued] }),
+    ).rejects.toThrow('connection reset');
+
+    // 이미 Todo 로 저장된 1번 이슈는 열린 채로 두고, 저장되지 않은 2·3번만 닫는다
+    expect(closeIssue).toHaveBeenCalledTimes(2);
+    expect(closeIssue).toHaveBeenCalledWith('gho_token', 'jiyun', 'todak', 2);
+    expect(closeIssue).toHaveBeenCalledWith('gho_token', 'jiyun', 'todak', 3);
+    expect(closeIssue).not.toHaveBeenCalledWith(
+      'gho_token',
+      'jiyun',
+      'todak',
+      1,
+    );
+  });
+
+  it('부분 실패: P2002 로 화해한 이슈도 저장된 것으로 보고 닫지 않는다', async () => {
+    setupIssuedRoom();
+    vi.mocked(createIssue).mockResolvedValueOnce(1).mockResolvedValueOnce(2);
+    vi.mocked(closeIssue).mockResolvedValue(undefined);
+
+    const p2002 = new Prisma.PrismaClientKnownRequestError('unique', {
+      code: 'P2002',
+      clientVersion: 'test',
+    });
+    // 1번은 웹훅이 먼저 만들어 화해(update), 2번은 다른 DB 에러로 실패
+    db.todo.create
+      .mockRejectedValueOnce(p2002)
+      .mockRejectedValueOnce(new Error('connection reset'));
+    db.todo.update.mockResolvedValueOnce(savedTodo(1));
+
+    const issued = { ...baseTodo, create_issue: true };
+    await expect(
+      createTodos(USER_ID, ROOM_ID, { todos: [issued, issued] }),
+    ).rejects.toThrow('connection reset');
+
+    expect(closeIssue).toHaveBeenCalledTimes(1);
+    expect(closeIssue).toHaveBeenCalledWith('gho_token', 'jiyun', 'todak', 2);
+  });
+
+  it('모든 Todo 저장 후 알림이 실패해도 이슈를 닫지 않는다', async () => {
+    setupIssuedRoom();
+    vi.mocked(createIssue).mockResolvedValueOnce(1);
+    db.todo.create.mockResolvedValueOnce(savedTodo(1));
+    vi.mocked(getRoomMemberIds).mockResolvedValue(['member-2']);
+    vi.mocked(createNotifications).mockRejectedValueOnce(
+      new Error('notification failed'),
+    );
+
+    // 알림 실패를 어떻게 전파할지와 무관하게, 저장된 Todo 의 이슈는 닫히면 안 된다
+    await createTodos(USER_ID, ROOM_ID, {
+      todos: [{ ...baseTodo, create_issue: true }],
+    }).catch(() => undefined);
+
+    expect(closeIssue).not.toHaveBeenCalled();
+  });
 });
 
 describe('getTodos', () => {
