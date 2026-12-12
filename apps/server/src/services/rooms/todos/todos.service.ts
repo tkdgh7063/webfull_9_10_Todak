@@ -270,6 +270,13 @@ export async function createTodos(
    */
   const issueNumberByIndex = new Map<number, number>();
   const createdIssueNumbers: number[] = [];
+  /*
+   * DB 에 Todo 로 저장(create 또는 P2002 화해 update)까지 끝난 이슈 번호.
+   * 항목별 저장이라 k 번째에서 실패해도 1~k-1 번째 Todo 는 이미 DB 에 남는다.
+   * 이 이슈들까지 닫으면 "DB 에는 열린 Todo, GitHub 에는 닫힌 이슈"라는 새 불일치가
+   * 생기므로, 보상(close)은 저장되지 않은 이슈에만 한다.
+   */
+  const persistedIssueNumbers = new Set<number>();
 
   try {
     for (const [index, todo] of todos.entries()) {
@@ -333,6 +340,9 @@ export async function createTodos(
       try {
         const created = await prisma.todo.create({ data });
         createdTodos.push(created);
+        if (data.githubIssueNumber !== null) {
+          persistedIssueNumbers.add(data.githubIssueNumber);
+        }
 
         if (created.githubIssueNumber !== null) {
           issuedTodosToNotify.push({
@@ -365,6 +375,7 @@ export async function createTodos(
               },
             }),
           );
+          persistedIssueNumbers.add(data.githubIssueNumber);
         } else {
           throw createError;
         }
@@ -413,13 +424,16 @@ export async function createTodos(
     }));
   } catch (error) {
     /*
-     * 이슈 생성 중 일부 실패 또는 DB 트랜잭션 실패 시,
-     * 이미 만든 GitHub 이슈를 best-effort로 닫아 고아 이슈를 방지한다.
+     * 이슈 생성 중 일부 실패 또는 Todo 저장 실패 시, DB 에 Todo 로 남지 않은 이슈만
+     * best-effort 로 닫아 고아 이슈를 방지한다. 이미 저장된 Todo 의 이슈는 닫지 않는다.
      */
-    if (accessToken !== null && createdIssueNumbers.length > 0) {
+    const orphanIssueNumbers = createdIssueNumbers.filter(
+      issueNumber => !persistedIssueNumbers.has(issueNumber),
+    );
+    if (accessToken !== null && orphanIssueNumbers.length > 0) {
       const token = accessToken;
       await Promise.allSettled(
-        createdIssueNumbers.map(issueNumber =>
+        orphanIssueNumbers.map(issueNumber =>
           closeIssue(token, repoOwner, repoName, issueNumber),
         ),
       );
