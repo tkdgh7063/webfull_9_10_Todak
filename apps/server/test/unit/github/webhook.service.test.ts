@@ -5,6 +5,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { Prisma } from '@/generated/prisma/client/index.js';
 import { prisma } from '@/lib/prisma.js';
 import { redis } from '@/lib/redis.js';
 import { invalidatePullRequestListCache } from '@/services/rooms/prs/prs.service.js';
@@ -416,6 +417,27 @@ describe('handleGithubEvent - issues 배달 순서 역전 보정', () => {
       data: { isDone: true },
     });
     expect(db.notification.create).not.toHaveBeenCalled();
+  });
+
+  it('opened 생성이 P2002(앱이 먼저 저장)로 끝나도 표식이 있으면 앱의 열린 Todo 를 완료로 맞춘다', async () => {
+    // 첫 조회: 없음 → 생성 시 P2002 → 재조회: 앱이 방금 만든 열린 Todo
+    db.todo.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(todoRecord());
+    r.get.mockResolvedValue('1');
+    db.todo.create.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError('unique', {
+        code: 'P2002',
+        clientVersion: 'test',
+      }),
+    );
+
+    await handleGithubEvent('issues', 'O5', openedPayload());
+
+    expect(db.todo.update).toHaveBeenCalledWith({
+      where: { id: 'todo-1' },
+      data: { isDone: true },
+    });
   });
 
   it('reopened 가 Todo 없이 오면 닫힘 표식을 지운다', async () => {

@@ -205,6 +205,24 @@ async function markTodoDone(roomId: string, todoId: string): Promise<void> {
     .emit('todo:updated', { roomId, todo: toTodoPayload(updated) });
 }
 
+// 닫힘 표식이 있으면 해당 이슈의 열린 Todo 를 완료로 맞춘다 (P2002 경로용)
+async function closeIfMarked(
+  roomId: string,
+  repoId: string,
+  issueNumber: number,
+): Promise<void> {
+  if (!(await hasIssueClosedMark(repoId, issueNumber))) {
+    return;
+  }
+
+  const todo = await prisma.todo.findFirst({
+    where: { repoId, githubIssueNumber: issueNumber },
+  });
+  if (todo !== null && !todo.isDone) {
+    await markTodoDone(roomId, todo.id);
+  }
+}
+
 /*
  * GitHub 이슈의 담당자(login)를 해당 룸 멤버 User 로 매핑한다.
  * 담당자가 없거나 룸 멤버가 아니면 null (외부 협업자 등).
@@ -325,12 +343,15 @@ async function handleIssuesEvent(
     } catch (error) {
       /*
        * unique(repoId, githubIssueNumber) 위반(P2002) = 앱 생성과 echo 웹훅이
-       * 거의 동시에 들어와 이미 같은 이슈의 Todo가 만들어진 경우. 멱등하게 무시한다.
+       * 거의 동시에 들어와 이미 같은 이슈의 Todo가 만들어진 경우. 생성은 멱등하게 건너뛰되,
+       * 앱이 만든 그 Todo 가 열린 상태이고 닫힘 표식이 있으면(배달 순서 역전) 완료로 맞춘다.
        */
       if (
         error instanceof Prisma.PrismaClientKnownRequestError &&
         error.code === 'P2002'
       ) {
+        await closeIfMarked(roomId, repoId, issue.number);
+
         return;
       }
 
