@@ -20,6 +20,33 @@ import { invalidatePullRequestListCache } from '../rooms/prs/prs.service.js';
 const WEBHOOK_DEDUP_TTL_SEC = 600;
 
 /*
+ * GitHub 은 웹훅 배달 순서를 보장하지 않는다. 이슈가 열리자마자 닫히면(앱의 보상 close,
+ * 사람이 바로 닫음 등) issues.closed 가 issues.opened 보다 먼저 처리될 수 있다.
+ * 이때 closed 는 매칭 Todo 가 없어 무시되고, 늦게 온 opened 가 "열린" Todo 를 만들어
+ * 닫힌 이슈에 열린 Todo 가 남는다. closed 를 Todo 없이 받으면 이 표식을 남겨 두고,
+ * 뒤늦은 opened 가 표식을 보면 Todo 를 완료 상태로 만든다.
+ * TTL 은 dedup 과 같은 10분: 그보다 늦게 도착하는 역전은 다루지 않는다(best-effort).
+ */
+const ISSUE_CLOSED_MARK_TTL_SEC = WEBHOOK_DEDUP_TTL_SEC;
+
+function issueClosedMarkKey(repoId: string, issueNumber: number): string {
+  return `webhook:gh:issue-closed:${repoId}:${issueNumber}`;
+}
+
+// 표식 확인은 부가 기능이라 Redis 오류가 웹훅 처리를 막지 않게 한다
+async function hasIssueClosedMark(
+  repoId: string,
+  issueNumber: number,
+): Promise<boolean> {
+  try {
+    return (await redis.get(issueClosedMarkKey(repoId, issueNumber))) !== null;
+  } catch (error) {
+    logger.warn({ err: error }, '[webhook] 이슈 닫힘 표식 조회 실패');
+    return false;
+  }
+}
+
+/*
  * GitHub Webhook payload 의 일부 필드만 사용하므로 필요한 형태만 검증한다.
  * 서명(HMAC)은 통과했더라도 형식이 깨진 페이로드가 핸들러로 들어가 크래시/오작동하지
  * 않도록 zod 로 검증한다. GitHub 실제 payload 엔 더 많은 필드가 있으나 zod object 가
@@ -167,6 +194,35 @@ function normalizeLabels(
   return labels.map(label => (typeof label === 'string' ? label : label.name));
 }
 
+// Todo 를 완료로 바꾸고 룸에 알린다 (배달 순서 역전 보정용)
+async function markTodoDone(roomId: string, todoId: string): Promise<void> {
+  const updated = await prisma.todo.update({
+    where: { id: todoId },
+    data: { isDone: true },
+  });
+  getIO()
+    .to(roomId)
+    .emit('todo:updated', { roomId, todo: toTodoPayload(updated) });
+}
+
+// 닫힘 표식이 있으면 해당 이슈의 열린 Todo 를 완료로 맞춘다 (P2002 경로용)
+async function closeIfMarked(
+  roomId: string,
+  repoId: string,
+  issueNumber: number,
+): Promise<void> {
+  if (!(await hasIssueClosedMark(repoId, issueNumber))) {
+    return;
+  }
+
+  const todo = await prisma.todo.findFirst({
+    where: { repoId, githubIssueNumber: issueNumber },
+  });
+  if (todo !== null && !todo.isDone) {
+    await markTodoDone(roomId, todo.id);
+  }
+}
+
 /*
  * GitHub 이슈의 담당자(login)를 해당 룸 멤버 User 로 매핑한다.
  * 담당자가 없거나 룸 멤버가 아니면 null (외부 협업자 등).
@@ -192,8 +248,9 @@ async function resolveAssigneeId(
  * issues 이벤트 처리.
  * - opened: 매칭 Todo 없으면 신규 생성(앱 외부에서 만든 이슈도 보드에 반영).
  *   이미 있으면 우리 앱이 만든 이슈의 echo 이므로 무시(중복 방지).
- * - closed/reopened: 매칭 Todo 의 is_done 만 갱신. 없으면 무시
- *   (앱에서 삭제했거나 추적되지 않는 이슈).
+ * - closed/reopened: 매칭 Todo 의 is_done 만 갱신. 없으면 Todo 는 만들지 않고,
+ *   배달 순서 역전에 대비해 "닫힘 표식"만 기록/해제한다(위 ISSUE_CLOSED_MARK 설명).
+ *   opened 가 표식을 보면 Todo 를 완료 상태로 만든다.
  */
 async function handleIssuesEvent(
   roomId: string,
@@ -210,11 +267,25 @@ async function handleIssuesEvent(
 
   if (action === 'opened') {
     if (existing !== null) {
+      /*
+       * 앱이 먼저 Todo 를 저장한 이슈의 echo. 그 사이 closed 가 먼저 처리돼 표식만
+       * 남았다면(배달 순서 역전) 여기서 완료로 맞춘다.
+       */
+      if (
+        !existing.isDone &&
+        (await hasIssueClosedMark(repoId, issue.number))
+      ) {
+        await markTodoDone(roomId, existing.id);
+      }
+
       return;
     }
 
     // GitHub 이슈의 담당자를 룸 멤버로 매핑해 Todo 에 반영
     const assigneeId = await resolveAssigneeId(roomId, issue);
+
+    // closed 가 먼저 처리된 이슈면(배달 순서 역전) 완료 상태로 만든다
+    const alreadyClosed = await hasIssueClosedMark(repoId, issue.number);
 
     try {
       const created = await prisma.todo.create({
@@ -226,7 +297,7 @@ async function handleIssuesEvent(
           body: issue.body ?? null,
           labels: normalizeLabels(issue.labels),
           githubIssueNumber: issue.number,
-          isDone: false,
+          isDone: alreadyClosed,
         },
       });
 
@@ -234,6 +305,21 @@ async function handleIssuesEvent(
         roomId,
         todos: [toTodoPayload(created)],
       });
+
+      // 이미 닫힌 이슈는 "새 이슈" 알림을 보내지 않는다
+      if (alreadyClosed) {
+        return;
+      }
+
+      /*
+       * 생성 직후 표식을 한 번 더 본다. closed 가 "Todo 없음 확인 → 표식 기록" 하는 사이에
+       * 이 Todo 가 만들어졌을 수 있기 때문이다. closed 도 표식을 쓴 뒤 Todo 를 다시 보므로,
+       * 둘 중 한쪽은 반드시 상대를 보고 완료로 맞춘다.
+       */
+      if (await hasIssueClosedMark(repoId, issue.number)) {
+        await markTodoDone(roomId, created.id);
+        return;
+      }
 
       /*
        * 알림(영속): 담당자가 있으면 담당자 1명에게만, 없으면 룸 전체.
@@ -257,12 +343,15 @@ async function handleIssuesEvent(
     } catch (error) {
       /*
        * unique(repoId, githubIssueNumber) 위반(P2002) = 앱 생성과 echo 웹훅이
-       * 거의 동시에 들어와 이미 같은 이슈의 Todo가 만들어진 경우. 멱등하게 무시한다.
+       * 거의 동시에 들어와 이미 같은 이슈의 Todo가 만들어진 경우. 생성은 멱등하게 건너뛰되,
+       * 앱이 만든 그 Todo 가 열린 상태이고 닫힘 표식이 있으면(배달 순서 역전) 완료로 맞춘다.
        */
       if (
         error instanceof Prisma.PrismaClientKnownRequestError &&
         error.code === 'P2002'
       ) {
+        await closeIfMarked(roomId, repoId, issue.number);
+
         return;
       }
 
@@ -274,6 +363,33 @@ async function handleIssuesEvent(
 
   if (action === 'closed' || action === 'reopened') {
     if (existing === null) {
+      /*
+       * 매칭 Todo 가 없다: 앱에서 이미 삭제했거나, opened 가 아직 처리되지 않은 경우.
+       * 후자를 위해 closed 는 표식을 남기고 reopened 는 표식을 지운다.
+       * (삭제된 Todo 의 이슈는 opened 가 다시 오지 않으므로 표식은 TTL 로 사라진다)
+       */
+      const key = issueClosedMarkKey(repoId, issue.number);
+      try {
+        if (action === 'closed') {
+          await redis.set(key, '1', 'EX', ISSUE_CLOSED_MARK_TTL_SEC);
+        } else {
+          await redis.del(key);
+        }
+      } catch (error) {
+        logger.warn({ err: error }, '[webhook] 이슈 닫힘 표식 기록 실패');
+        return;
+      }
+
+      // 표식을 쓰는 사이 opened(또는 앱)가 Todo 를 만들었으면 바로 맞춘다
+      if (action === 'closed') {
+        const raced = await prisma.todo.findFirst({
+          where: { repoId, githubIssueNumber: issue.number },
+        });
+        if (raced !== null && !raced.isDone) {
+          await markTodoDone(roomId, raced.id);
+        }
+      }
+
       return;
     }
 
