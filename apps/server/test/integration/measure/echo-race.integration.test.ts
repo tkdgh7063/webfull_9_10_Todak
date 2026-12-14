@@ -31,6 +31,12 @@ import { report } from '../../measure/report.js';
 
 import { createTodosBefore181 } from './legacy/create-todos.before-181.js';
 
+// 웹훅 dedup·닫힘 표식(1-12)이 실제처럼 동작하도록 값을 기억하는 인메모리 Redis
+vi.mock('@/lib/redis.js', async () => {
+  const { createMemoryRedis } = await import('./memory-redis.js');
+  return { redis: createMemoryRedis() };
+});
+
 vi.mock('@/services/github/github.service.js', async importActual => {
   const actual =
     await importActual<typeof import('@/services/github/github.service.js')>();
