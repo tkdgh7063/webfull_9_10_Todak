@@ -314,6 +314,10 @@ describe('handleGithubEvent - issues 배달 순서 역전 보정', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    // mockResolvedValueOnce 큐가 다음 테스트로 새지 않게 초기화
+    db.todo.findFirst.mockReset();
+    db.todo.create.mockReset();
+    r.get.mockReset();
     emitted = [];
     r.set.mockResolvedValue('OK');
     r.del.mockResolvedValue(1);
