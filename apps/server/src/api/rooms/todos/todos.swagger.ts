@@ -760,6 +760,8 @@ registry.registerPath({
   summary: 'Todo 삭제',
   description:
     'GitHub 이슈가 연결된 Todo는 GitHub에서 close 한 뒤 DB에서 삭제합니다. ' +
+    '이슈가 이미 삭제됐으면 그대로 삭제하고, 이슈를 닫을 권한이 확인되지 않으면 ' +
+    '(REPO_NOT_FOUND, REPO_ADMIN_REQUIRED) 삭제하지 않습니다. ' +
     '완료만 하고 보드에 남기려면 DELETE 대신 PATCH { is_done: true } 를 사용하세요. ' +
     '성공 시 todo:deleted 소켓 이벤트를 emit합니다.',
   security: [{ bearerAuth: [] }],

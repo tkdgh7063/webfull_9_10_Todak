@@ -18,6 +18,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { AppError } from '@/errors/AppError.js';
 import { Prisma } from '@/generated/prisma/client/index.js';
 import { prisma } from '@/lib/prisma.js';
 import {
@@ -651,6 +652,27 @@ describe('deleteTodo', () => {
     // owner/repo + 이슈 번호로 close 를 호출했는가
     expect(closeIssue).toHaveBeenCalledWith('gho_token', 'jiyun', 'todak', 42);
     expect(db.todo.delete).toHaveBeenCalledWith({ where: { id: TODO_ID } });
+  });
+
+  it('GitHub 이슈를 닫지 못하면 카드를 남겨 둔다', async () => {
+    db.roomMember.findFirst.mockResolvedValue({ id: 'rm-1' });
+    db.todo.findFirst.mockResolvedValue({
+      id: TODO_ID,
+      roomId: ROOM_ID,
+      repoId: REPO_ID,
+      githubIssueNumber: 42,
+    });
+    db.repo.findUnique.mockResolvedValue({
+      id: REPO_ID,
+      fullName: 'jiyun/todak',
+    });
+    db.user.findUnique.mockResolvedValue({ accessToken: 'gho_token' });
+    vi.mocked(closeIssue).mockRejectedValue(new AppError('REPO_NOT_FOUND'));
+
+    await expect(deleteTodo(USER_ID, ROOM_ID, TODO_ID)).rejects.toMatchObject({
+      code: 'REPO_NOT_FOUND',
+    });
+    expect(db.todo.delete).not.toHaveBeenCalled();
   });
 });
 
