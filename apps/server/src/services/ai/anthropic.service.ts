@@ -9,6 +9,36 @@ import { formatChatLog } from '../rooms/minutes/minutes-input.js';
 const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
 
 /*
+ * 회의록 생성·다듬기의 출력 한도.
+ * 다듬기도 본문 전체를 다시 쓰므로 생성 결과만큼 길어질 수 있어 같은 값을 쓴다.
+ * (SDK 0.39 는 스트리밍 없이 약 21,333 토큰을 넘는 요청을 거절한다)
+ */
+const MINUTES_MAX_TOKENS = 16_000;
+
+/*
+ * 응답이 끝까지 만들어졌는지 확인하고, 아니면 결과를 버린다.
+ * 출력 한도에 걸려도 API 는 200 을 주고 잘린 도구 입력도 객체로 파싱되어 오므로,
+ * stop_reason 을 확인하지 않으면 잘린 회의록이 정상 결과로 저장된다.
+ */
+function assertCompleted(
+  response: Anthropic.Message,
+  expected: 'end_turn' | 'tool_use',
+): void {
+  if (response.stop_reason === expected) {
+    return;
+  }
+
+  logger.error(
+    {
+      stopReason: response.stop_reason,
+      outputTokens: response.usage.output_tokens,
+    },
+    '❌ AI 응답이 끝까지 생성되지 않아 결과를 버립니다.',
+  );
+  throw new AppError('AI_API_ERROR');
+}
+
+/*
  * 기존 회의록 본문을 지시문에 맞춰 재작성한다(동기).
  * 전체 생성보다 가벼워 즉시 응답용으로 사용. 마크다운 본문만 반환.
  */
@@ -19,7 +49,7 @@ export async function refineMinutesContent(
   try {
     const response = await client.messages.create({
       model: 'claude-sonnet-4-6',
-      max_tokens: 4096,
+      max_tokens: MINUTES_MAX_TOKENS,
       system: `당신은 개발 팀의 회의록을 다듬는 전문 에디터입니다.
         원본 회의록을 요구사항에 맞춰 재작성하되, 사실 관계와 핵심 결정사항/액션 아이템은 보존하세요.
         설명·서론·코드펜스 없이 다듬어진 마크다운 본문만 반환하세요.`,
@@ -31,12 +61,19 @@ export async function refineMinutesContent(
       ],
     });
 
+    assertCompleted(response, 'end_turn');
+
     const block = response.content[0];
     if (block === undefined || block.type !== 'text') {
       throw new AppError('AI_API_ERROR');
     }
 
-    return block.text.trim();
+    const refined = block.text.trim();
+    if (refined === '') {
+      throw new AppError('AI_API_ERROR');
+    }
+
+    return refined;
   } catch (error) {
     if (error instanceof AppError) {
       throw error;
@@ -115,11 +152,12 @@ export async function generateMinutesSummary(
   /*
    * 응답 형식을 강제하기 위해 tool use(함수 호출)를 사용한다.
    * tool_choice로 호출을 강제하면 모델이 스키마에 맞는 구조화된 input을 반환하므로,
-   * 자유 텍스트 JSON을 파싱하다 ```json 펜스/잡담/잘림으로 실패하는 문제가 사라진다.
+   * 자유 텍스트 JSON을 파싱하다 ```json 펜스/잡담으로 실패하는 문제가 사라진다.
+   * 단, 출력이 잘린 경우는 파싱 에러로 드러나지 않으므로 아래에서 따로 확인한다.
    */
   const response = await client.messages.create({
     model: 'claude-sonnet-4-6',
-    max_tokens: 8000,
+    max_tokens: MINUTES_MAX_TOKENS,
     system: `당신은 개발 팀의 미팅 로그를 분석하는 전문 프로젝트 매니저(PM) AI입니다.
       제공된 채팅 로그를 바탕으로 회의 제목, 회의록 본문, 액션 아이템을 정리하고,
       반드시 save_minutes 도구를 호출하여 결과를 반환하세요.
@@ -195,47 +233,46 @@ export async function generateMinutesSummary(
     ],
   });
 
+  assertCompleted(response, 'tool_use');
+
   const toolUse = response.content.find(block => block.type === 'tool_use');
 
-  if (toolUse?.type === 'tool_use') {
-    const result = toolUse.input as {
+  const result = (toolUse?.input ?? {}) as {
+    title?: string;
+    content_md?: string;
+    action_items?: Array<{
       title?: string;
-      content_md?: string;
-      action_items?: Array<{
-        title?: string;
-        body?: string;
-        labels?: string[];
-        assignee_github_username?: string;
-      }>;
-    };
+      body?: string;
+      labels?: string[];
+      assignee_github_username?: string;
+    }>;
+  };
 
-    // 필드 누락에 대비해 정규화 (title은 필수, labels는 항상 배열)
-    const actionItems: MinutesActionItem[] = (result.action_items ?? [])
-      .filter(item => (item.title ?? '') !== '')
-      .map(item => ({
-        title: item.title ?? '',
-        body: item.body,
-        labels: item.labels ?? [],
-        assigneeGithubUsername:
-          item.assignee_github_username !== undefined &&
-          item.assignee_github_username !== ''
-            ? item.assignee_github_username
-            : undefined,
-      }));
-
-    return {
-      title: result.title ?? '',
-      contentMd: result.content_md ?? '',
-      actionItems,
-    };
+  // 본문이 비면 회의록으로 쓸 수 없다. 기존 초안을 빈 본문으로 덮지 않도록 실패로 처리한다.
+  const contentMd = result.content_md ?? '';
+  if (contentMd.trim() === '') {
+    logger.error('❌ AI 응답에 회의록 본문이 없습니다.');
+    throw new AppError('AI_API_ERROR');
   }
 
-  // 도구 호출이 없을 경우(이론상 발생하지 않음)의 안전한 기본값
-  logger.error('❌ Claude가 save_minutes 도구를 호출하지 않았습니다.');
+  // 필드 누락에 대비해 정규화 (title은 필수, labels는 항상 배열)
+  const actionItems: MinutesActionItem[] = (result.action_items ?? [])
+    .filter(item => (item.title ?? '') !== '')
+    .map(item => ({
+      title: item.title ?? '',
+      body: item.body,
+      labels: item.labels ?? [],
+      assigneeGithubUsername:
+        item.assignee_github_username !== undefined &&
+        item.assignee_github_username !== ''
+          ? item.assignee_github_username
+          : undefined,
+    }));
+
   return {
-    title: '',
-    contentMd: '',
-    actionItems: [],
+    title: result.title ?? '',
+    contentMd,
+    actionItems,
   };
 }
 
