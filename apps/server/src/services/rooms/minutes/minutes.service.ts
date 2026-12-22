@@ -407,8 +407,12 @@ export class MinutesService {
       throw new AppError('MINUTES_GENERATING');
     }
 
-    const updated = await prisma.minutes.update({
-      where: { id: minutesId },
+    /*
+     * 위 확인과 저장 사이에 재생성이 시작될 수 있어, 저장 조건에도 상태를 건다.
+     * 조건 없이 저장하면 200(확정)을 받은 내용을 잠시 뒤 워커가 AI 초안으로 덮는다.
+     */
+    const [updated] = await prisma.minutes.updateManyAndReturn({
+      where: { id: minutesId, status: { not: 'generating' } },
       data: {
         title: dto.title,
         type: dto.type,
@@ -417,6 +421,10 @@ export class MinutesService {
         status: dto.status,
       },
     });
+
+    if (updated === undefined) {
+      throw new AppError('MINUTES_GENERATING');
+    }
 
     /*
      * 알림(영속): draft → confirmed 로 '확정'될 때만, 회의 참여자에게(확정자 제외).
