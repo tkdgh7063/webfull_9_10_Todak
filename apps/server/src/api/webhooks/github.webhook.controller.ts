@@ -17,10 +17,17 @@ export async function githubWebhookHandler(
   next: NextFunction,
 ) {
   try {
-    const rawBody = req.body as Buffer;
+    const rawBody: unknown = req.body;
     const signature = req.header('X-Hub-Signature-256');
 
-    if (!verifyGithubSignature(rawBody, signature)) {
+    /*
+     * express.raw 는 Content-Type 이 application/json 일 때만 본문을 Buffer 로 준다.
+     * 다른 형식이거나 본문이 없으면 서명을 확인할 원문이 없으므로 검증 실패로 처리한다.
+     */
+    if (
+      !Buffer.isBuffer(rawBody) ||
+      !verifyGithubSignature(rawBody, signature)
+    ) {
       throw new AppError('WEBHOOK_SIGNATURE_INVALID');
     }
 

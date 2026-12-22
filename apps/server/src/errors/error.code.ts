@@ -222,6 +222,11 @@ export const ERROR_CODES = {
     code: 'FILE_TOO_LARGE',
     message: '첨부 파일 용량이 허용 범위를 초과했습니다.',
   },
+  PAYLOAD_TOO_LARGE: {
+    statusCode: StatusCodes.REQUEST_TOO_LONG,
+    code: 'PAYLOAD_TOO_LARGE',
+    message: '요청 본문이 너무 큽니다.',
+  },
 
   // 415
   UNSUPPORTED_FILE_TYPE: {
