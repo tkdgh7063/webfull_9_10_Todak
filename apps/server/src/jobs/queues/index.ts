@@ -8,7 +8,8 @@ const connection = redis;
 /*
  * 외부 API/네트워크에 의존하는 잡들의 공통 재시도 정책.
  * 타임아웃·레이트리밋 같은 일시적 실패는 재시도하면 성공할 수 있으므로
- * exponential backoff로 3회까지 재시도한다. 영구적 실패는 워커에서
+ * exponential backoff로 최대 3번 시도한다. attempts는 첫 시도를 포함한 횟수라
+ * 재시도는 2번이다(5초, 10초 뒤). 영구적 실패는 워커에서
  * UnrecoverableError를 던져 재시도 없이 즉시 종료한다.
  *
  * 완료/실패 잡은 Redis에 영구 누적(bloat)되므로 보관 정책으로 자동 정리한다.

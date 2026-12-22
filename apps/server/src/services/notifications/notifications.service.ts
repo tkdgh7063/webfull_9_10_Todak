@@ -62,7 +62,8 @@ export async function resolveMemberIdByLogin(
  *
  * best-effort: 알림은 부차적 side-effect 이므로 어떤 실패도 호출부(웹훅/워커/컨트롤러)의
  * 핵심 흐름을 깨지 않는다. 실패는 유저 단위로 격리(allSettled)해 로깅만 하고, 이 함수는
- * 절대 throw 하지 않는다. (웹훅에서 throw 시 dedup 해제→재시도→알림 중복 생성 방지)
+ * 절대 throw 하지 않는다. (웹훅에서 throw 하면 dedup 키가 풀려, 사람이
+ * 재배달을 요청했을 때 이미 만든 알림이 중복 생성될 수 있다)
  */
 export async function createNotifications(
   targetUserIds: string[],
