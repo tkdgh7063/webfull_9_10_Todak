@@ -554,7 +554,8 @@ function handlePushEvent(roomId: string, payload: PushEventPayload): void {
 
 /*
  * GitHub Webhook 진입점. event 종류에 따라 분기한다.
- * - 매칭되는 Repo(=room) 가 없으면 무시(추적하지 않는 레포 → GitHub 재시도 방지).
+ * - 매칭되는 Repo(=room) 가 없으면 무시(추적하지 않는 레포).
+ *   200 으로 응답하므로 GitHub 에 실패한 배달로 남지 않는다.
  * - 처리하지 않는 event/action 도 무시.
  */
 export async function handleGithubEvent(
@@ -580,7 +581,9 @@ export async function handleGithubEvent(
 
   /*
    * 멱등성: 같은 X-GitHub-Delivery 가 중복 배달돼도 한 번만 처리한다.
-   * SET NX 로 키를 선점하고, 처리 실패 시 키를 해제해 GitHub 재시도가 다시 처리하게 한다.
+   * SET NX 로 키를 선점하고, 처리 실패 시 키를 해제한다.
+   * GitHub 은 실패한 배달을 자동으로 다시 보내지 않는다. 사람이 3일 안에 재배달(Redeliver
+   * 버튼·API)을 요청하면 같은 X-GitHub-Delivery 로 오므로, 키가 풀려 있어야 다시 처리된다.
    * (형식 검증을 통과한 페이로드에 대해서만 키를 소비한다)
    */
   const dedupKey = deliveryId !== undefined ? `webhook:gh:${deliveryId}` : null;
@@ -649,7 +652,7 @@ export async function handleGithubEvent(
         break;
     }
   } catch (error) {
-    // 처리 실패 시 멱등 키를 해제해 GitHub 재시도가 다시 처리하도록 한다.
+    // 처리 실패 시 멱등 키를 해제해, 사람이 요청한 재배달이 중복으로 버려지지 않게 한다.
     if (dedupKey !== null) {
       await redis.del(dedupKey).catch(() => {});
     }
