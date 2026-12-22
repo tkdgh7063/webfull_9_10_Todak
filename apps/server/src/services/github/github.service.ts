@@ -306,6 +306,29 @@ export async function updateIssue(
   }
 }
 
+/*
+ * 이슈가 404 일 때 정말 없는 이슈인지 확인한다.
+ * GitHub 은 비공개 레포의 존재를 숨기려고, 이 토큰으로 볼 수 없거나 권한이 모자랄 때도
+ * 403 대신 404 를 준다. 레포에서 이슈를 고칠 권한(triage 이상)이 확인될 때만
+ * 404 를 "이슈가 없음"으로 볼 수 있다.
+ */
+async function assertCanEditIssues(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+): Promise<void> {
+  try {
+    const { data } = await octokit.repos.get({ owner, repo });
+    if (data.permissions?.push === true || data.permissions?.triage === true) {
+      return;
+    }
+  } catch (err) {
+    mapGithubError(err, { 404: 'REPO_NOT_FOUND' });
+  }
+
+  throw new AppError('REPO_ADMIN_REQUIRED');
+}
+
 export async function closeIssue(
   accessToken: string,
   owner: string,
@@ -322,21 +345,20 @@ export async function closeIssue(
       state: 'closed',
     });
   } catch (err) {
-    if (err instanceof RequestError) {
-      if (err.status === 401) {
-        throw new AppError('GITHUB_REAUTH_REQUIRED');
-      }
-
-      /*
-       * 404 = 이슈/레포가 이미 없음. "닫기"의 목표 상태(이슈가 열려 있지 않음)는
-       * 이미 달성된 셈이므로 멱등하게 성공 처리한다.
-       */
-      if (err.status === 404) {
-        return;
-      }
-      throw new AppError('GITHUB_API_ERROR');
+    /*
+     * 410 = GitHub 에서 삭제된 이슈. "닫기"의 목표 상태(이슈가 열려 있지 않음)는
+     * 이미 달성된 셈이므로 멱등하게 성공 처리한다.
+     */
+    if (err instanceof RequestError && err.status === 410) {
+      return;
     }
-    throw err;
+
+    if (err instanceof RequestError && err.status === 404) {
+      await assertCanEditIssues(octokit, owner, repo);
+      return;
+    }
+
+    mapGithubError(err);
   }
 }
 
