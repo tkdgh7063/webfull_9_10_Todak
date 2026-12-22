@@ -1,9 +1,9 @@
 /*
  * 회의록 편집 잠금(minutes lock) 소켓 핸들러 유닛 테스트
  * - redis(SET NX/eval)·prisma(룸/멤버)를 모킹해 lock 분기만 검증
- * - 획득 / 타인 점유 거절 / 비멤버 무시 / 해제
+ * - 획득 / 타인 점유 거절 / 비멤버 무시 / 해제 / 연결 끊김과 재연결
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { prisma } from '@/lib/prisma.js';
 import { redis } from '@/lib/redis.js';
@@ -36,7 +36,8 @@ function setup() {
   const io = { to: vi.fn(() => ({ emit: roomEmit })) };
   const socketEmit = vi.fn();
   const socket = {
-    data: { user: { id: 'u1', login: 'alice' } },
+    connected: true,
+    data: { user: { id: 'u1', login: 'alice' }, replacedByNewSession: false },
     on: vi.fn((event: string, cb: () => void) => {
       handlers[event] = cb;
     }),
@@ -46,7 +47,13 @@ function setup() {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   registerMinutesLockHandlers(io as any, socket as any);
 
-  return { handlers, io, roomEmit, socketEmit };
+  // 실제 소켓처럼 connected 를 먼저 내린 뒤 disconnect 이벤트를 보낸다
+  const disconnect = (reason: string) => {
+    socket.connected = false;
+    void handlers.disconnect(reason);
+  };
+
+  return { handlers, io, roomEmit, socket, socketEmit, disconnect };
 }
 
 beforeEach(() => {
@@ -140,5 +147,105 @@ describe('minutes:release-lock', () => {
     await handlers['minutes:release-lock']({ minutes_id: MINUTES_ID });
 
     expect(roomEmit).not.toHaveBeenCalled();
+  });
+});
+
+describe('연결이 끊겼을 때', () => {
+  const RECONNECT_GRACE_MS = 15_000;
+
+  // 편집 잠금을 쥔 소켓을 만든다
+  const setupHolder = async () => {
+    r.set.mockResolvedValue('OK');
+    const holder = setup();
+    await holder.handlers['minutes:request-lock']({ minutes_id: MINUTES_ID });
+    holder.roomEmit.mockClear();
+
+    return holder;
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    r.eval.mockResolvedValue(1);
+  });
+
+  afterEach(async () => {
+    await vi.runAllTimersAsync();
+    vi.useRealTimers();
+  });
+
+  it('잠깐 끊겼다가 돌아오면 잠금을 유지한다', async () => {
+    const holder = await setupHolder();
+
+    holder.disconnect('transport close');
+    await vi.advanceTimersByTimeAsync(RECONNECT_GRACE_MS - 1);
+    setup(); // 같은 사용자의 새 소켓
+    await vi.advanceTimersByTimeAsync(RECONNECT_GRACE_MS);
+
+    expect(r.eval).not.toHaveBeenCalled();
+    expect(holder.roomEmit).not.toHaveBeenCalled();
+  });
+
+  it('돌아오지 않으면 기다린 뒤 해제하고 알린다', async () => {
+    const holder = await setupHolder();
+
+    holder.disconnect('ping timeout');
+    await vi.advanceTimersByTimeAsync(RECONNECT_GRACE_MS);
+
+    expect(r.eval).toHaveBeenCalledOnce();
+    expect(holder.roomEmit).toHaveBeenCalledWith('minutes:lock-released', {
+      minutes_id: MINUTES_ID,
+      user_id: 'u1',
+    });
+  });
+
+  it('이어받은 소켓이 다시 끊기고 돌아오지 않으면 그때 해제한다', async () => {
+    const holder = await setupHolder();
+
+    holder.disconnect('transport close');
+    const reconnected = setup();
+    reconnected.disconnect('transport close');
+    await vi.advanceTimersByTimeAsync(RECONNECT_GRACE_MS);
+
+    expect(r.eval).toHaveBeenCalledOnce();
+  });
+
+  it('새 세션에 밀려난 소켓의 잠금은 새 소켓이 이어받는다', async () => {
+    const holder = await setupHolder();
+
+    holder.socket.data.replacedByNewSession = true;
+    holder.disconnect('server namespace disconnect');
+    setup();
+    await vi.advanceTimersByTimeAsync(RECONNECT_GRACE_MS);
+
+    expect(r.eval).not.toHaveBeenCalled();
+  });
+
+  it.each(['client namespace disconnect', 'server namespace disconnect'])(
+    '돌아오지 않는 종료(%s)면 바로 해제한다',
+    async reason => {
+      const holder = await setupHolder();
+
+      holder.disconnect(reason);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(r.eval).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('요청을 처리하는 사이 나갔으면 얻은 잠금을 바로 해제한다', async () => {
+    const { handlers, roomEmit, disconnect } = setup();
+    r.set.mockImplementation(() => {
+      disconnect('client namespace disconnect');
+
+      return Promise.resolve('OK');
+    });
+
+    await handlers['minutes:request-lock']({ minutes_id: MINUTES_ID });
+
+    expect(r.eval).toHaveBeenCalledOnce();
+    expect(roomEmit).not.toHaveBeenCalledWith(
+      'minutes:lock-acquired',
+      expect.anything(),
+    );
   });
 });
