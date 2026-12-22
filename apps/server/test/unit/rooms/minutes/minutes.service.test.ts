@@ -1,12 +1,14 @@
 /*
- * minutes.service triggerAiMinutesGeneration 유닛 테스트
+ * minutes.service triggerAiMinutesGeneration / updateMinutes 유닛 테스트
  * - prisma(룸/회의/회의록)·addJob(큐)를 모킹해 DB·큐 없이 "재생성 경합 가드"를 검증
  * - 핵심(I34): draft→generating 원자적 전이. 경합으로 count=0 이면 잡을 enqueue 하지 않고 409.
+ * - 확정 저장(PATCH)도 같은 이유로 저장 조건에 상태를 건다.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { prisma } from '@/lib/prisma.js';
 import { addJob } from '@/jobs/queues/index.js';
+import { createNotifications } from '@/services/notifications/notifications.service.js';
 import { MinutesService } from '@/services/rooms/minutes/minutes.service.js';
 
 vi.mock('@/lib/prisma.js', () => ({
@@ -14,8 +16,10 @@ vi.mock('@/lib/prisma.js', () => ({
     roomMember: { findFirst: vi.fn() },
     meeting: { findFirst: vi.fn() },
     minutes: {
+      findFirst: vi.fn(),
       findUnique: vi.fn(),
       updateMany: vi.fn(),
+      updateManyAndReturn: vi.fn(),
       findUniqueOrThrow: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
@@ -25,6 +29,11 @@ vi.mock('@/lib/prisma.js', () => ({
 }));
 
 vi.mock('@/jobs/queues/index.js', () => ({ addJob: vi.fn() }));
+
+vi.mock('@/services/notifications/notifications.service.js', () => ({
+  createNotifications: vi.fn(),
+  getMeetingParticipantIds: vi.fn().mockResolvedValue(['user-1', 'user-2']),
+}));
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const db = prisma as any;
@@ -142,5 +151,26 @@ describe('triggerAiMinutesGeneration - 재생성 경합 가드', () => {
     ).rejects.toMatchObject({ code: 'MINUTES_ALREADY_EXISTS' });
 
     expect(enqueue).not.toHaveBeenCalled();
+  });
+});
+
+describe('updateMinutes - 확정 저장과 재생성이 겹칠 때', () => {
+  it('확인 직후 재생성이 시작되면 저장하지 않고 MINUTES_GENERATING', async () => {
+    // 확인할 때는 draft 였지만, 저장할 때는 generating 이라 바뀐 행이 없다
+    db.minutes.findFirst.mockResolvedValue({
+      ...generatingRow,
+      status: 'draft',
+    });
+    db.minutes.updateManyAndReturn.mockResolvedValue([]);
+
+    await expect(
+      service.updateMinutes(ROOM_ID, AUTHOR_ID, MINUTES_ID, {
+        content_md: '# 확정본',
+        status: 'confirmed',
+      }),
+    ).rejects.toMatchObject({ code: 'MINUTES_GENERATING' });
+
+    // 저장되지 않았으므로 확정 알림도 보내지 않는다
+    expect(createNotifications).not.toHaveBeenCalled();
   });
 });

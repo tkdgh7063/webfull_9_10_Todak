@@ -5,6 +5,7 @@
  * - 같은 회의 재요청(생성 중) → 409 MINUTES_GENERATING
  * - 확정본 존재 시 재요청 → 409 MINUTES_ALREADY_EXISTS
  * - 수정(PATCH /minutes/:id) → 200
+ * - 수정 확인과 저장 사이에 재생성이 시작되면 → 409, 저장하지 않음
  *
  * BullMQ(addJob)는 setup 에서 모킹되어 실제 Redis 없이 동작한다.
  */
@@ -125,5 +126,45 @@ describe('회의록 생성 플로우 (integration)', () => {
       title: '수정본',
       status: 'confirmed',
     });
+  });
+
+  it('확인과 저장 사이에 재생성이 시작되면 → 409, 저장하지 않는다', async () => {
+    const draft = await prisma.minutes.create({
+      data: {
+        roomId,
+        authorId: userId,
+        meetingId,
+        title: '초안',
+        type: 'meeting',
+        contentMd: '# 초안',
+      },
+    });
+
+    // 상태를 확인하는 조회가 draft 를 읽은 직후, 다른 요청이 재생성을 시작한 상황을 만든다
+    const findFirst = prisma.minutes.findFirst.bind(prisma.minutes);
+    const spy = vi
+      .spyOn(prisma.minutes, 'findFirst')
+      .mockImplementationOnce((async (args: never) => {
+        const row = await findFirst(args);
+        await prisma.minutes.update({
+          where: { id: draft.id },
+          data: { status: 'generating' },
+        });
+        return row;
+      }) as never);
+
+    const res = await request()
+      .patch(`/api/rooms/${roomId}/minutes/${draft.id}`)
+      .set('Authorization', auth)
+      .send({ content_md: '# 확정본', status: 'confirmed' });
+    spy.mockRestore();
+
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('MINUTES_GENERATING');
+
+    const after = await prisma.minutes.findUniqueOrThrow({
+      where: { id: draft.id },
+    });
+    expect(after).toMatchObject({ status: 'generating', contentMd: '# 초안' });
   });
 });
