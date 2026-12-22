@@ -35,6 +35,22 @@ const REFINE_INSTRUCTIONS: Record<'SHORTEN' | 'BULLET', string> = {
  */
 const STUCK_GENERATING_THRESHOLD_MS = 10 * 60 * 1000;
 
+/*
+ * 회의록에서 발행한 이슈. 발행 기록은 Todo(minutesId + githubIssueNumber)에만 남으므로
+ * 회의록에 따로 저장하지 않고 조회할 때 Todo 에서 읽는다.
+ */
+const linkedIssueTodos = {
+  where: { githubIssueNumber: { not: null } },
+  select: { githubIssueNumber: true },
+  orderBy: { githubIssueNumber: 'asc' },
+} satisfies Prisma.Minutes$todosArgs;
+
+function toIssueNumbers(
+  todos: Array<{ githubIssueNumber: number | null }>,
+): number[] {
+  return todos.flatMap(todo => todo.githubIssueNumber ?? []);
+}
+
 export class MinutesService {
   // 호출자가 해당 룸의 멤버인지 검증 (멤버가 아니면 룸 존재 여부를 숨기기 위해 ROOM_NOT_FOUND)
   private async assertRoomMember(roomId: string, userId: string) {
@@ -98,7 +114,7 @@ export class MinutesService {
               avatarUrl: true,
             },
           },
-          linkedIssueNumbers: true,
+          todos: linkedIssueTodos,
         },
         skip,
         take: limit,
@@ -122,7 +138,7 @@ export class MinutesService {
         github_username: m.author.githubUsername,
         avatar_url: m.author.avatarUrl,
       },
-      linked_issue_numbers: m.linkedIssueNumbers,
+      linked_issue_numbers: toIssueNumbers(m.todos),
       created_at: m.createdAt.toISOString(),
       updated_at: m.updatedAt.toISOString(),
     }));
@@ -170,7 +186,7 @@ export class MinutesService {
       type: newMinutes.type,
       content_md: newMinutes.contentMd,
       status: newMinutes.status,
-      linked_issue_numbers: newMinutes.linkedIssueNumbers,
+      linked_issue_numbers: [],
       action_items: newMinutes.actionItems ?? [],
       created_at: newMinutes.createdAt.toISOString(),
       updated_at: newMinutes.updatedAt.toISOString(),
@@ -241,7 +257,12 @@ export class MinutesService {
      */
     const existing = await prisma.minutes.findUnique({
       where: { meetingId: meeting_id },
-      select: { id: true, status: true, title: true },
+      select: {
+        id: true,
+        status: true,
+        title: true,
+        todos: linkedIssueTodos,
+      },
     });
 
     if (existing) {
@@ -328,7 +349,7 @@ export class MinutesService {
       content_md: tempMinutes.contentMd,
       action_items: tempMinutes.actionItems ?? [],
       status: tempMinutes.status, // "generating"
-      linked_issue_numbers: tempMinutes.linkedIssueNumbers,
+      linked_issue_numbers: toIssueNumbers(existing?.todos ?? []),
       created_at: tempMinutes.createdAt.toISOString(),
       updated_at: tempMinutes.updatedAt.toISOString(),
     };
@@ -355,6 +376,7 @@ export class MinutesService {
             avatarUrl: true,
           },
         },
+        todos: linkedIssueTodos,
       },
     });
 
@@ -371,7 +393,7 @@ export class MinutesService {
       content_md: minutes.contentMd,
       action_items: minutes.actionItems ?? [],
       status: minutes.status,
-      linked_issue_numbers: minutes.linkedIssueNumbers,
+      linked_issue_numbers: toIssueNumbers(minutes.todos),
       author: {
         id: minutes.author.id,
         github_username: minutes.author.githubUsername,
@@ -395,6 +417,7 @@ export class MinutesService {
         id: minutesId,
         roomId,
       },
+      include: { todos: linkedIssueTodos },
     });
 
     // 회의록이 없으면 404
@@ -449,7 +472,7 @@ export class MinutesService {
       content_md: updated.contentMd,
       action_items: updated.actionItems ?? [],
       status: updated.status,
-      linked_issue_numbers: updated.linkedIssueNumbers,
+      linked_issue_numbers: toIssueNumbers(existingMinutes.todos),
       updated_at: updated.updatedAt.toISOString(),
     };
   }

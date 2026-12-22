@@ -211,7 +211,7 @@ model Minutes {
   type               String // meeting | troubleshooting | etc
   contentMd          String?  @map("content_md")
   status             String   @default("draft") // draft | confirmed | generating | failed
-  linkedIssueNumbers Int[]    @map("linked_issue_numbers") // 발행된 GitHub 이슈 번호 배열
+  linkedIssueNumbers Int[]    @map("linked_issue_numbers") // 사용하지 않음. 발행한 이슈 번호는 Todo 에서 읽는다
   createdAt          DateTime @default(now()) @map("created_at")
   updatedAt          DateTime @default(now()) @updatedAt @map("updated_at")
   actionItems        Json?    @map("action_items") // 액션 아이템 전체 목록
