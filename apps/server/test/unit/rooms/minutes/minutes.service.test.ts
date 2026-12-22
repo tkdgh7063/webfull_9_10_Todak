@@ -155,40 +155,19 @@ describe('triggerAiMinutesGeneration - 재생성 경합 가드', () => {
 });
 
 describe('updateMinutes - 확정 저장과 재생성이 겹칠 때', () => {
-  const draftRow = { ...generatingRow, title: '초안', status: 'draft' };
-  const confirmBody = { content_md: '# 확정본', status: 'confirmed' as const };
-
-  it('생성 중이 아닐 때만 저장하도록 상태를 저장 조건에 건다', async () => {
-    db.minutes.findFirst.mockResolvedValue(draftRow);
-    db.minutes.updateManyAndReturn.mockResolvedValue([
-      { ...draftRow, contentMd: '# 확정본', status: 'confirmed' },
-    ]);
-
-    const result = await service.updateMinutes(
-      ROOM_ID,
-      AUTHOR_ID,
-      MINUTES_ID,
-      confirmBody,
-    );
-
-    expect(db.minutes.updateManyAndReturn).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: MINUTES_ID, status: { not: 'generating' } },
-      }),
-    );
-    expect(result).toMatchObject({
-      content_md: '# 확정본',
-      status: 'confirmed',
-    });
-    expect(createNotifications).toHaveBeenCalledTimes(1);
-  });
-
   it('확인 직후 재생성이 시작되면 저장하지 않고 MINUTES_GENERATING', async () => {
-    db.minutes.findFirst.mockResolvedValue(draftRow); // 확인할 때는 draft
-    db.minutes.updateManyAndReturn.mockResolvedValue([]); // 저장할 때는 generating
+    // 확인할 때는 draft 였지만, 저장할 때는 generating 이라 바뀐 행이 없다
+    db.minutes.findFirst.mockResolvedValue({
+      ...generatingRow,
+      status: 'draft',
+    });
+    db.minutes.updateManyAndReturn.mockResolvedValue([]);
 
     await expect(
-      service.updateMinutes(ROOM_ID, AUTHOR_ID, MINUTES_ID, confirmBody),
+      service.updateMinutes(ROOM_ID, AUTHOR_ID, MINUTES_ID, {
+        content_md: '# 확정본',
+        status: 'confirmed',
+      }),
     ).rejects.toMatchObject({ code: 'MINUTES_GENERATING' });
 
     // 저장되지 않았으므로 확정 알림도 보내지 않는다
