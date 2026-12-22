@@ -9,7 +9,8 @@ export const GetPullRequestsQuerySchema = z.object({
     .default('open')
     .openapi({
       description:
-        'PR 상태 필터 (기본값 open). merged 는 closed 중 머지된 것, closed 는 머지되지 않고 닫힌 것만.',
+        'PR 상태 필터 (기본값 open). merged 는 closed 중 머지된 것, closed 는 머지되지 않고 닫힌 것만. ' +
+        'merged 와 closed 는 최근에 만든 닫힌 PR 1,000개 안에서 찾는다.',
       example: 'open',
     }),
   page: z.coerce.number().int().positive().optional().default(1).openapi({

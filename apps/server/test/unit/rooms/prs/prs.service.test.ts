@@ -451,10 +451,8 @@ describe('getPullRequests - merged/closed 누적 페이지네이션', () => {
     html_url: `https://github.com/owner/repo/pull/${number}`,
   });
 
-  // GitHub closed 페이지(1-indexed)별 응답을 주입한다 (캐시는 미스)
-  const mockClosedPages = (
-    pages: Record<number, ReturnType<typeof mkPull>[]>,
-  ) => {
+  // 실제 GitHub 처럼 닫힌 PR 전체를 요청한 page/per_page 로 잘라 준다 (캐시는 미스)
+  const mockClosedPulls = (all: ReturnType<typeof mkPull>[]) => {
     r.get.mockResolvedValue(null);
     ghList.mockImplementation(
       (
@@ -463,9 +461,14 @@ describe('getPullRequests - merged/closed 누적 페이지네이션', () => {
         _repo: string,
         _state: string,
         page: number,
-      ) => Promise.resolve(pages[page] ?? []),
+        perPage: number,
+      ) => Promise.resolve(all.slice((page - 1) * perPage, page * perPage)),
     );
   };
+
+  // 1번부터 count 번까지의 닫힌 PR. merged 에 든 번호만 머지된 것으로 만든다
+  const closedPulls = (count: number, merged: (number: number) => boolean) =>
+    Array.from({ length: count }, (_, i) => mkPull(i + 1, merged(i + 1)));
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -478,11 +481,9 @@ describe('getPullRequests - merged/closed 누적 페이지네이션', () => {
   });
 
   it('merged: closed 여러 페이지를 누적해 정확히 limit 개를 채운다 (+ has_more)', async () => {
-    // closed p1 = [merged, unmerged], p2 = [merged, merged] → merged 만 3개
-    mockClosedPages({
-      1: [mkPull(1, true), mkPull(2, false)],
-      2: [mkPull(3, true), mkPull(4, true)],
-    });
+    // GitHub 1쪽(1~100번)에 머지된 PR 이 1개뿐이라 2쪽까지 봐야 2개가 찬다
+    const merged = [1, 101, 102];
+    mockClosedPulls(closedPulls(150, number => merged.includes(number)));
 
     const res = await getPullRequests(USER_ID, ROOM_ID, {
       state: 'merged',
@@ -490,18 +491,15 @@ describe('getPullRequests - merged/closed 누적 페이지네이션', () => {
       limit: 2,
     });
 
-    // 필터 후 [1,3] 두 개로 채워짐 (짧은 페이지 아님)
-    expect(res.pull_requests.map(p => p.number)).toEqual([1, 3]);
-    // 세 번째 merged(4)가 남아 다음 페이지 존재
+    expect(res.pull_requests.map(p => p.number)).toEqual([1, 101]);
+    // 세 번째 merged(102)가 남아 다음 페이지 존재
     expect(res.pagination.has_more).toBe(true);
+    expect(ghList).toHaveBeenCalledTimes(2);
   });
 
   it('merged: GitHub 가 소진되면 has_more=false', async () => {
-    // closed p1 = [merged, unmerged], p2 = [merged] (limit 미만 → 마지막 페이지)
-    mockClosedPages({
-      1: [mkPull(1, true), mkPull(2, false)],
-      2: [mkPull(3, true)],
-    });
+    const merged = [1, 101];
+    mockClosedPulls(closedPulls(150, number => merged.includes(number)));
 
     const res = await getPullRequests(USER_ID, ROOM_ID, {
       state: 'merged',
@@ -509,30 +507,56 @@ describe('getPullRequests - merged/closed 누적 페이지네이션', () => {
       limit: 2,
     });
 
-    expect(res.pull_requests.map(p => p.number)).toEqual([1, 3]);
+    expect(res.pull_requests.map(p => p.number)).toEqual([1, 101]);
     expect(res.pagination.has_more).toBe(false);
   });
 
   it('closed(미머지): merged_at=null 만 추려 반환', async () => {
-    mockClosedPages({
-      1: [mkPull(1, true), mkPull(2, false)],
-      2: [mkPull(3, false)],
-    });
+    mockClosedPulls(closedPulls(3, number => number === 2));
 
     const res = await getPullRequests(USER_ID, ROOM_ID, {
       state: 'closed',
       page: 1,
-      limit: 2,
+      limit: 10,
     });
 
-    expect(res.pull_requests.map(p => p.number)).toEqual([2, 3]);
+    expect(res.pull_requests.map(p => p.number)).toEqual([1, 3]);
     expect(res.pagination.has_more).toBe(false);
   });
 
-  it('스캔 상한(10페이지)에 걸리면 빈 결과라도 has_more=true 로 멈춘다', async () => {
-    // 모든 closed 가 unmerged → state=merged 는 영원히 0개. 안전 상한에서 중단돼야 함
-    r.get.mockResolvedValue(null);
-    ghList.mockResolvedValue([mkPull(1, false), mkPull(2, false)]); // 항상 가득 찬 페이지
+  it.each(['merged', 'closed'] as const)(
+    '%s: has_more 를 따라가면 빠짐없이 받고 끝난다 (닫힌 PR 222개, limit 20)',
+    async state => {
+      const unmerged = [3, 8, 15, 30, 215];
+      const all = closedPulls(222, number => !unmerged.includes(number));
+      mockClosedPulls(all);
+
+      const received: number[] = [];
+      let page = 1;
+      let hasMore = true;
+      while (hasMore && page <= 20) {
+        const res = await getPullRequests(USER_ID, ROOM_ID, {
+          state,
+          page,
+          limit: 20,
+        });
+        received.push(...res.pull_requests.map(p => p.number));
+        hasMore = res.pagination.has_more;
+        page += 1;
+      }
+
+      expect(hasMore).toBe(false);
+      expect(received).toEqual(
+        all
+          .filter(pr => (pr.merged_at !== null) === (state === 'merged'))
+          .map(pr => pr.number),
+      );
+    },
+  );
+
+  it('스캔 상한(10쪽)에서 멈추면 더 줄 것이 없으므로 has_more=false', async () => {
+    // 머지된 PR 이 상한(최근 1,000개) 밖에만 있다. 다음 페이지를 요청해도 같은 곳까지만 본다
+    mockClosedPulls(closedPulls(1_100, number => number > 1_000));
 
     const res = await getPullRequests(USER_ID, ROOM_ID, {
       state: 'merged',
@@ -540,10 +564,9 @@ describe('getPullRequests - merged/closed 누적 페이지네이션', () => {
       limit: 2,
     });
 
-    expect(res.pull_requests).toEqual([]);
-    expect(res.pagination.has_more).toBe(true);
-    // 무한 루프 방지: 최대 10개 GitHub 페이지만 훑는다
     expect(ghList).toHaveBeenCalledTimes(10);
+    expect(res.pull_requests).toHaveLength(0);
+    expect(res.pagination.has_more).toBe(false);
   });
 });
 

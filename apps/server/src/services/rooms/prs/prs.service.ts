@@ -22,10 +22,12 @@ import { getRoomRepoContext } from '../repo/room-repo-context.service.js';
 const PR_LIST_CACHE_TTL_SEC = 30;
 
 /*
- * merged/closed 는 GitHub closed 한 페이지를 받아 merged_at 으로 가르므로, 한 클라이언트
- * 페이지(limit)를 채우려면 closed 를 여러 장 당겨야 할 수 있다. 무한 스캔을 막는 안전 상한
- * (= 한 요청에서 최대 MAX_CLOSED_PAGES_SCAN*limit 개의 closed PR 만 훑는다).
+ * merged/closed 는 GitHub closed 목록을 받아 merged_at 으로 가르므로, 한 클라이언트
+ * 페이지(limit)를 채우려면 closed 를 여러 장 당겨야 할 수 있다. 같은 호출 수로 더 멀리
+ * 보도록 limit 과 상관없이 GitHub 최대치인 100개씩 훑고, 무한 스캔은 장수로 막는다
+ * (= 최근에 만든 closed PR 1,000개까지만 보여준다).
  */
+const CLOSED_SCAN_PAGE_SIZE = 100;
 const MAX_CLOSED_PAGES_SCAN = 10;
 
 type RawPull = Awaited<ReturnType<typeof listPullRequests>>[number];
@@ -169,42 +171,32 @@ export async function getPullRequests(
   const wantTo = page * limit;
 
   const collected: RawPull[] = [];
-  let ghPage = 1;
-  let exhausted = false;
 
-  while (ghPage <= MAX_CLOSED_PAGES_SCAN) {
+  for (let ghPage = 1; ghPage <= MAX_CLOSED_PAGES_SCAN; ghPage += 1) {
     const raw = await fetchPullsPage(
       accessToken,
       owner,
       repoName,
       'closed',
       ghPage,
-      limit,
+      CLOSED_SCAN_PAGE_SIZE,
     );
     collected.push(...raw.filter(matches));
 
-    // GitHub 가 요청보다 적게 반환 = 마지막 페이지 (더 당길 closed 없음)
-    if (raw.length < limit) {
-      exhausted = true;
+    // 이번 구간 너머까지 모았거나, GitHub 가 요청보다 적게 반환(= 마지막 페이지)하면 멈춘다
+    if (collected.length > wantTo || raw.length < CLOSED_SCAN_PAGE_SIZE) {
       break;
     }
-
-    // 이번 페이지 구간을 넘겨 채웠고 그 너머에 결과가 더 있음
-    if (collected.length > wantTo) {
-      break;
-    }
-    ghPage += 1;
   }
 
   /*
-   * 더 있는지: 이번 구간 너머로 이미 모았거나(collected > wantTo),
-   * GitHub 를 끝까지 보지 못했으면(스캔 상한 도달) 보수적으로 true.
+   * 더 있는지: 이번 구간 너머로 모은 것이 있을 때만 true.
+   * 다음 요청도 처음부터 같은 상한까지만 훑으므로, 상한에 걸려 멈췄다고 true 로 두면
+   * 클라이언트가 빈 페이지를 끝없이 요청하게 된다.
    */
-  const hasMore = collected.length > wantTo || !exhausted;
-
   return {
     pull_requests: collected.slice(wantFrom, wantTo).map(formatPullRequest),
-    pagination: { page, limit, has_more: hasMore },
+    pagination: { page, limit, has_more: collected.length > wantTo },
   };
 }
 
