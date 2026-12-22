@@ -177,6 +177,43 @@ describe('getPullRequestDetail', () => {
     ]);
   });
 
+  it('승인·변경 요청 뒤에 댓글을 남겨도 앞서 내린 판단을 유지한다', async () => {
+    const review = (login: string, state: string, hour: number) => ({
+      user: { login, avatar_url: null },
+      state,
+      submitted_at: `2026-06-08T0${hour}:00:00.000Z`,
+    });
+    ghReviews.mockResolvedValue([
+      review('alice', 'APPROVED', 1),
+      review('alice', 'COMMENTED', 2), // 승인한 뒤 댓글
+      review('bob', 'CHANGES_REQUESTED', 1),
+      review('bob', 'COMMENTED', 2),
+      review('carol', 'CHANGES_REQUESTED', 1),
+      review('carol', 'COMMENTED', 2),
+      review('carol', 'APPROVED', 3), // 판단이 바뀌면 최신 판단으로
+      review('dave', 'DISMISSED', 1), // 무효화된 승인
+      review('dave', 'COMMENTED', 2),
+      review('erin', 'COMMENTED', 1), // 댓글만 남긴 사람
+      review('erin', 'COMMENTED', 2),
+    ]);
+
+    const result = await getPullRequestDetail(USER_ID, ROOM_ID, PULL_NUMBER);
+
+    expect(
+      result.reviewers.map(reviewer => [
+        reviewer.github_username,
+        reviewer.state,
+        reviewer.submitted_at,
+      ]),
+    ).toEqual([
+      ['alice', 'APPROVED', '2026-06-08T01:00:00.000Z'],
+      ['bob', 'CHANGES_REQUESTED', '2026-06-08T01:00:00.000Z'],
+      ['carol', 'APPROVED', '2026-06-08T03:00:00.000Z'],
+      ['dave', 'DISMISSED', '2026-06-08T01:00:00.000Z'],
+      ['erin', 'COMMENTED', '2026-06-08T02:00:00.000Z'],
+    ]);
+  });
+
   it('merged_at 이 있으면 is_merged=true', async () => {
     gh.mockResolvedValue({
       ...fakePr,

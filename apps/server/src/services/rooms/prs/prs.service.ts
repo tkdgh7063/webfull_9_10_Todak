@@ -229,9 +229,15 @@ export async function getPullRequestDetail(
   );
 
   /*
-   * 한 리뷰어가 여러 번 리뷰할 수 있으므로, 리뷰어별 최신 1건만 남겨 현재 상태를 보여준다.
-   * (submitted_at 이 가장 늦은 리뷰 기준)
+   * 한 리뷰어가 여러 번 리뷰할 수 있으므로, 리뷰어별로 현재 상태인 1건만 남긴다.
+   * 승인한 뒤 댓글 리뷰를 남기면 COMMENTED 리뷰가 하나 더 생기지만, 댓글은 앞서 내린
+   * 승인·변경 요청을 바꾸지 않는다. 그래서 판단이 담긴 리뷰를 댓글보다 앞세우고,
+   * 같은 종류끼리는 submitted_at 이 가장 늦은 리뷰를 고른다.
    */
+  const isDecision = (state: string): boolean =>
+    state === 'APPROVED' ||
+    state === 'CHANGES_REQUESTED' ||
+    state === 'DISMISSED';
   const toTime = (value: string | null | undefined): number =>
     typeof value === 'string' ? Date.parse(value) : 0;
 
@@ -243,10 +249,16 @@ export async function getPullRequestDetail(
     }
 
     const prev = latestByReviewer.get(login);
-    if (
-      prev === undefined ||
-      toTime(review.submitted_at) >= toTime(prev.submitted_at)
-    ) {
+    if (prev === undefined) {
+      latestByReviewer.set(login, review);
+      continue;
+    }
+
+    const supersedes =
+      isDecision(review.state) === isDecision(prev.state)
+        ? toTime(review.submitted_at) >= toTime(prev.submitted_at)
+        : isDecision(review.state);
+    if (supersedes) {
       latestByReviewer.set(login, review);
     }
   }
