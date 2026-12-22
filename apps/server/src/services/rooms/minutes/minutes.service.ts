@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import {
   CreateManualMinutesBody,
   GenerateAiMinutesBody,
@@ -186,6 +188,7 @@ export class MinutesService {
     authorId: string,
     meetingId: string,
     title: string,
+    generationId: string,
   ) {
     try {
       return await prisma.minutes.create({
@@ -196,6 +199,7 @@ export class MinutesService {
           title,
           type: 'meeting',
           status: 'generating',
+          generationId,
           actionItems: [] as Prisma.JsonArray,
         },
       });
@@ -255,6 +259,12 @@ export class MinutesService {
     }
 
     /*
+     * 생성 요청마다 새 ID 를 발급해 회의록과 작업 데이터에 함께 남긴다.
+     * 워커는 두 값이 같을 때만 결과를 저장하므로, 늦게 끝난 옛 작업이 새 내용을 덮지 못한다.
+     */
+    const generationId = randomUUID();
+
+    /*
      * 재생성 시 본문(contentMd)은 비우지 않는다. 워커가 성공 시 덮어쓰므로
      * 비울 필요가 없고, 미리 비우면 큐 등록 실패 시 기존 초안이 유실된다.
      * 생성 중에는 기존 본문이 잠시 남아 있다가 완료 시 교체된다.
@@ -271,7 +281,7 @@ export class MinutesService {
           id: existing.id,
           status: { notIn: ['generating', 'confirmed'] },
         },
-        data: { title: finalTitle, status: 'generating' },
+        data: { title: finalTitle, status: 'generating', generationId },
       });
 
       if (count === 0) {
@@ -288,16 +298,20 @@ export class MinutesService {
         authorId,
         meeting_id,
         finalTitle,
+        generationId,
       );
     }
 
     try {
       await addJob('minutes-generation', {
         minutesId: tempMinutes.id,
+        generationId,
         meetingId: meeting_id,
         roomId,
         // 사용자가 지정한 제목(없으면 null). 워커가 AI 생성 제목과 구분하는 데 사용
         userTitle: title ?? null,
+        // 알림 기준. 재생성은 처음 만든 사람(authorId)이 아닌 멤버도 요청할 수 있다
+        requesterId: authorId,
       });
     } catch (error) {
       /*
@@ -415,6 +429,8 @@ export class MinutesService {
         contentMd: dto.content_md,
         actionItems: dto.action_items,
         status: dto.status,
+        // 사람이 수정한 뒤에는 늦게 끝난 생성 결과를 받지 않는다
+        generationId: null,
       },
     });
 
@@ -513,34 +529,67 @@ export class MinutesService {
   }
 
   /*
+   * AI 생성 결과를 초안으로 저장하고 저장했는지를 돌려준다.
+   * 그 사이 재생성이나 수정이 있었으면 저장하지 않는다. sweeper 가 failed 로 정리만
+   * 해 둔 경우에는 늦은 결과라도 저장한다.
+   */
+  public async completeGeneration(
+    minutesId: string,
+    generationId: string,
+    result: Pick<
+      Prisma.MinutesUncheckedUpdateManyInput,
+      'title' | 'contentMd' | 'actionItems'
+    >,
+  ): Promise<boolean> {
+    const { count } = await prisma.minutes.updateMany({
+      where: {
+        id: minutesId,
+        generationId,
+        status: { in: ['generating', 'failed'] },
+      },
+      data: { ...result, status: 'draft' },
+    });
+
+    return count > 0;
+  }
+
+  /*
+   * 최종 실패를 기록하고 기록했는지를 돌려준다. 이 요청이 아직 생성 중일 때만 바꾼다.
+   * (이미 정리됐거나 그 사이 재생성·수정이 있었으면 그대로 둔다)
+   */
+  public async failGeneration(
+    minutesId: string,
+    generationId: string,
+  ): Promise<boolean> {
+    const { count } = await prisma.minutes.updateMany({
+      where: { id: minutesId, generationId, status: 'generating' },
+      data: { status: 'failed' },
+    });
+
+    return count > 0;
+  }
+
+  /*
    * 죽은 'generating' 회의록(워커 크래시 등으로 영구히 남은 건)을 failed 로 정리하고
-   * 정리된 목록을 반환한다. updateMany 의 status/updatedAt 가드로, 조회와 갱신 사이에
-   * 워커가 정상 완료(draft)한 건은 건드리지 않는다.
+   * 실제로 바뀐 회의록만 반환한다. 조건 확인과 갱신이 한 쿼리라, 그 사이 워커가 정상
+   * 완료한 건이 목록에 섞여 실패 알림이 나가지 않는다.
    * (소켓/알림은 반환 목록으로 호출측 워커가 처리)
    */
   public async sweepStuckGeneratingMinutes() {
     const threshold = new Date(Date.now() - STUCK_GENERATING_THRESHOLD_MS);
 
-    const stuck = await prisma.minutes.findMany({
+    const swept = await prisma.minutes.updateManyAndReturn({
       where: { status: 'generating', updatedAt: { lt: threshold } },
+      data: { status: 'failed' },
       select: { id: true, roomId: true, meetingId: true, authorId: true },
     });
 
-    if (stuck.length === 0) {
-      return [];
+    if (swept.length > 0) {
+      logger.info(
+        `[Sweeper] stuck generating minutes → failed: ${swept.length}`,
+      );
     }
 
-    const { count } = await prisma.minutes.updateMany({
-      where: {
-        id: { in: stuck.map(m => m.id) },
-        status: 'generating',
-        updatedAt: { lt: threshold },
-      },
-      data: { status: 'failed' },
-    });
-
-    logger.info(`[Sweeper] stuck generating minutes → failed: ${count}`);
-
-    return stuck;
+    return swept;
   }
 }

@@ -30,6 +30,8 @@ import {
 
 const connection = redis;
 
+const minutesService = new MinutesService();
+
 /*
  * 회의록 생성 잡은 Anthropic 호출 대기가 대부분인 I/O-bound 라 동시 처리로 처리량을 올린다.
  * 동시 처리 = 동시 Anthropic 호출(비용·레이트리밋) + 동시 DB 커넥션이라 보수적으로 설정.
@@ -54,11 +56,20 @@ export const aiReviewWorker = new Worker(
 export const minutesGenerationWorker = new Worker(
   'minutes-generation',
   async job => {
-    const { minutesId, meetingId, roomId, userTitle } = job.data as {
+    const {
+      minutesId,
+      generationId,
+      meetingId,
+      roomId,
+      userTitle,
+      requesterId,
+    } = job.data as {
       minutesId: string;
+      generationId: string;
       meetingId: string;
       roomId: string;
       userTitle: string | null;
+      requesterId: string;
     };
     logger.info(`[Worker] minutes-generation job ${job.id} started`);
 
@@ -176,15 +187,24 @@ export const minutesGenerationWorker = new Worker(
     const finalTitle =
       userTitle ?? (aiTitle !== '' ? aiTitle : 'AI 자동 생성 회의록');
 
-    const updatedMinutes = await prisma.minutes.update({
-      where: { id: minutesId },
-      data: {
+    const saved = await minutesService.completeGeneration(
+      minutesId,
+      generationId,
+      {
         title: finalTitle,
         contentMd,
         actionItems: resolvedActionItems as unknown as Prisma.InputJsonValue,
-        status: 'draft',
       },
-    });
+    );
+
+    if (!saved) {
+      // 그 사이 재생성되거나 수정된 회의록이면 결과를 버리고 알리지도 않는다
+      logger.warn(
+        `[Worker] minutes-generation job ${job.id} result discarded (superseded)`,
+      );
+
+      return { success: false };
+    }
 
     // 소켓 이벤트 브로드캐스트
     getIO().to(roomId).emit('minutes:generated', {
@@ -197,11 +217,11 @@ export const minutesGenerationWorker = new Worker(
     });
 
     /*
-     * 알림(영속): 회의 참여자에게만(룸 전체 X). 생성 요청 작성자는 제외.
+     * 알림(영속): 회의 참여자에게만(룸 전체 X). 생성을 요청한 사람은 제외.
      * participantIds 는 위 헤더 조립에서 이미 조회됨(재사용).
      */
     await createNotifications(
-      participantIds.filter(id => id !== updatedMinutes.authorId),
+      participantIds.filter(id => id !== requesterId),
       {
         roomId,
         type: 'minutes_generated',
@@ -246,50 +266,45 @@ minutesGenerationWorker.on('failed', async (job, err) => {
     return;
   }
 
-  const { minutesId, roomId, meetingId } = job.data as {
-    minutesId?: string;
-    roomId?: string;
-    meetingId?: string;
-  };
-
-  if (minutesId === undefined) {
-    return;
-  }
+  const { minutesId, generationId, roomId, meetingId, requesterId } =
+    job.data as {
+      minutesId: string;
+      generationId: string;
+      roomId: string;
+      meetingId: string;
+      requesterId: string;
+    };
 
   /*
    * 빈 본문 + "생성 중" 제목인 회의록이 draft로 남으면 사용자가 혼란스러우므로
    * 'failed' 상태로 표시해 재시도 UI를 띄울 수 있게 한다.
    */
-  const failedMinutes = await prisma.minutes
-    .update({
-      where: { id: minutesId },
-      data: { status: 'failed' },
-    })
-    .catch(() => null);
+  const failed = await minutesService
+    .failGeneration(minutesId, generationId)
+    .catch(() => false);
 
-  const reason = classifyMinutesFailReason(err);
+  // 이미 정리됐거나 그 사이 재생성·수정된 회의록이면 실패를 알리지 않는다
+  if (!failed) {
+    return;
+  }
 
-  if (roomId !== undefined) {
-    getIO().to(roomId).emit('minutes:generation-failed', {
+  getIO()
+    .to(roomId)
+    .emit('minutes:generation-failed', {
       room_id: roomId,
       minutes_id: minutesId,
       meeting_id: meetingId,
       status: 'failed',
-      reason,
+      reason: classifyMinutesFailReason(err),
     });
 
-    /*
-     * 알림(영속): 생성 실패는 재시도해야 하므로 작성자(생성 API 호출자) 본인에게만.
-     */
-    if (failedMinutes !== null) {
-      await createNotifications([failedMinutes.authorId], {
-        roomId,
-        type: 'minutes_generation_failed',
-        message: '회의록 생성에 실패했습니다. 다시 시도해주세요.',
-        link: `/room/${roomId}`,
-      });
-    }
-  }
+  // 알림(영속): 생성 실패는 재시도해야 하므로 생성을 요청한 본인에게만.
+  await createNotifications([requesterId], {
+    roomId,
+    type: 'minutes_generation_failed',
+    message: '회의록 생성에 실패했습니다. 다시 시도해주세요.',
+    link: `/room/${roomId}`,
+  });
 });
 
 export const chatCleanupWorker = new Worker(
@@ -315,8 +330,6 @@ chatCleanupWorker.on('failed', (job, err) => {
  * (프로세스 사망)의 안전망. 정리된 건은 일반 생성 실패와 동일하게
  * 소켓(reason=GENERATION_ERROR) + 작성자 알림을 보낸다.
  */
-const minutesService = new MinutesService();
-
 export const minutesSweepWorker = new Worker(
   'minutes-sweep',
   async () => {

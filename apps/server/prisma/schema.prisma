@@ -215,6 +215,7 @@ model Minutes {
   createdAt          DateTime @default(now()) @map("created_at")
   updatedAt          DateTime @default(now()) @updatedAt @map("updated_at")
   actionItems        Json?    @map("action_items") // 액션 아이템 전체 목록
+  generationId       String?  @map("generation_id") @db.Uuid // 마지막 AI 생성 요청의 ID (늦게 끝난 옛 작업 구분용)
 
   meeting Meeting? @relation(fields: [meetingId], references: [id])
   room    Room     @relation(fields: [roomId], references: [id])
