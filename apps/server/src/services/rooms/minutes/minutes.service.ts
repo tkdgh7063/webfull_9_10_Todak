@@ -64,10 +64,14 @@ export class MinutesService {
       whereCondition.status = status;
     } else {
       /*
-       * 기본 목록에서는 생성 실패한 회의록을 제외한다(전이/에러 상태).
+       * 기본 목록에서는 첫 생성부터 실패해 본문이 없는 회의록만 제외한다.
+       * 재생성에 실패한 회의록에는 이전 본문이 남아 있어 계속 보여 준다.
        * 특정 상태를 보고 싶으면 status 쿼리로 명시한다(status=failed 도 가능).
        */
-      whereCondition.status = { not: 'failed' };
+      whereCondition.OR = [
+        { status: { not: 'failed' } },
+        { contentMd: { not: null } },
+      ];
     }
 
     const skip = (page - 1) * limit;
@@ -230,8 +234,6 @@ export class MinutesService {
       throw new AppError('MEETING_NOT_FOUND');
     }
 
-    const finalTitle = title ?? 'AI가 회의록을 생성하고 있습니다...';
-
     /*
      * meetingId가 @unique이므로 회의당 회의록은 1건이다.
      * - generating(생성 중): 중복 실행 방지 → MINUTES_GENERATING(409)
@@ -253,6 +255,10 @@ export class MinutesService {
         throw new AppError('MINUTES_ALREADY_EXISTS');
       }
     }
+
+    // 제목 없이 재생성하면 기존 제목을 둔다(실패해도 이전 초안을 알아볼 수 있도록)
+    const finalTitle =
+      title ?? existing?.title ?? 'AI가 회의록을 생성하고 있습니다...';
 
     /*
      * 재생성 시 본문(contentMd)은 비우지 않는다. 워커가 성공 시 덮어쓰므로
