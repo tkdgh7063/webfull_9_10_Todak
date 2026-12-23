@@ -78,6 +78,7 @@ model Repo {
   id            String    @id @default(uuid()) @db.Uuid
   roomId        String    @map("room_id") @db.Uuid
   fullName      String    @unique @map("full_name") // owner/repo-name (한 레포는 한 룸에만 연결)
+  githubRepoId  String?   @unique @map("github_repo_id") // GitHub 레포 번호 (이름이 바뀌어도 그대로, 첫 웹훅에서 채움)
   defaultBranch String    @default("main") @map("default_branch")
   webhookId     String?   @map("webhook_id")
   createdAt     DateTime  @default(now()) @map("created_at")

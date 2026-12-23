@@ -53,6 +53,7 @@ async function hasIssueClosedMark(
  * 알 수 없는 키는 무시(strip)하므로 사용하는 필드만 정의한다.
  */
 const GithubRepositorySchema = z.object({
+  id: z.number().optional(), // 레포 번호. 이름이 바뀌어도 그대로다
   name: z.string(),
   owner: z.object({ login: z.string() }),
 });
@@ -553,6 +554,55 @@ function handlePushEvent(roomId: string, payload: PushEventPayload): void {
 }
 
 /*
+ * 페이로드의 레포가 연결된 룸을 찾는다. 없으면 null.
+ *
+ * 이름(owner/name)은 GitHub 에서 레포 이름을 바꾸거나 다른 계정으로 옮기면 달라지는데,
+ * 웹훅은 그 뒤에도 새 이름으로 계속 온다. 그래서 바뀌지 않는 번호(repository.id)로 먼저 찾고,
+ * 번호를 아직 모르는 레포(연결한 뒤 첫 웹훅)만 이름으로 찾는다.
+ *
+ * 번호를 처음 알았거나 이름이 달라졌으면 DB 를 맞춘다. 앱이 GitHub 을 부를 때도 이 이름을 쓴다.
+ * 부가 작업이라 실패해도 이벤트 처리는 계속한다.
+ */
+async function findConnectedRepo(
+  repository: z.infer<typeof GithubRepositorySchema>,
+): Promise<{ id: string; roomId: string } | null> {
+  const fullName = `${repository.owner.login}/${repository.name}`;
+
+  if (repository.id === undefined) {
+    return prisma.repo.findFirst({
+      where: { fullName },
+      select: { id: true, roomId: true },
+    });
+  }
+
+  const githubRepoId = String(repository.id);
+  const select = { id: true, roomId: true, fullName: true, githubRepoId: true };
+  const repo =
+    (await prisma.repo.findUnique({ where: { githubRepoId }, select })) ??
+    (await prisma.repo.findUnique({ where: { fullName }, select }));
+
+  if (repo === null) {
+    return null;
+  }
+
+  if (repo.githubRepoId !== githubRepoId || repo.fullName !== fullName) {
+    try {
+      await prisma.repo.update({
+        where: { id: repo.id },
+        data: { githubRepoId, fullName },
+      });
+    } catch (error) {
+      logger.warn(
+        { err: error },
+        `[webhook] 레포 번호·이름 저장 실패 (${repo.fullName} → ${fullName})`,
+      );
+    }
+  }
+
+  return repo;
+}
+
+/*
  * GitHub Webhook 진입점. event 종류에 따라 분기한다.
  * - 매칭되는 Repo(=room) 가 없으면 무시(추적하지 않는 레포 → GitHub 재시도 방지).
  * - 처리하지 않는 event/action 도 무시.
@@ -575,8 +625,6 @@ export async function handleGithubEvent(
     logger.warn(`[webhook] repository 누락/형식 오류로 무시 (event=${event})`);
     return;
   }
-  const { owner, name } = base.data.repository;
-  const fullName = `${owner.login}/${name}`;
 
   /*
    * 멱등성: 같은 X-GitHub-Delivery 가 중복 배달돼도 한 번만 처리한다.
@@ -598,12 +646,11 @@ export async function handleGithubEvent(
   }
 
   try {
-    const repo = await prisma.repo.findFirst({
-      where: { fullName },
-      select: { id: true, roomId: true },
-    });
+    const repo = await findConnectedRepo(base.data.repository);
 
     if (repo === null) {
+      const { owner, name } = base.data.repository;
+      logger.warn(`[webhook] 연결된 룸이 없어 무시 (${owner.login}/${name})`);
       return;
     }
 
