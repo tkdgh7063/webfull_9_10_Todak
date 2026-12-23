@@ -649,6 +649,8 @@ export async function handleGithubEvent(
     const repo = await findConnectedRepo(base.data.repository);
 
     if (repo === null) {
+      const { owner, name } = base.data.repository;
+      logger.warn(`[webhook] 연결된 룸이 없어 무시 (${owner.login}/${name})`);
       return;
     }
 
