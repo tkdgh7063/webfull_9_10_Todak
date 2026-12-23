@@ -86,7 +86,8 @@ export async function connectRepo(
   if (existing !== null && existing.fullName === repoFullName) {
     const saved = await prisma.repo.update({
       where: { id: existing.id },
-      data: { webhookId },
+      // 같은 이름으로 새로 만든 레포일 수 있어 번호는 비우고 다음 웹훅에서 다시 채운다
+      data: { webhookId, githubRepoId: null },
     });
 
     return {
