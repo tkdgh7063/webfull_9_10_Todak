@@ -4,10 +4,15 @@ import type { ActionItem } from '@/services/minutes/model';
 
 interface Props {
   issues: ActionItem[];
+  isMinutesSaveFailed: boolean;
   onClose: () => void;
 }
 
-export default function CompleteModal({ issues, onClose }: Props) {
+export default function CompleteModal({
+  issues,
+  isMinutesSaveFailed,
+  onClose,
+}: Props) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-none">
       <div className="w-[520px] rounded-2xl bg-white p-8 shadow-2xl">
@@ -66,6 +71,14 @@ export default function CompleteModal({ issues, onClose }: Props) {
             </div>
           ))}
         </div>
+        {isMinutesSaveFailed && (
+          <p
+            role="alert"
+            className="mb-4 text-center text-[11px] font-bold text-red-500"
+          >
+            이슈는 발행했지만 회의록에는 바뀐 내용을 저장하지 못했습니다.
+          </p>
+        )}
         <div className="mb-5 rounded-xl border border-todak-coral-100 bg-todak-coral-50 px-4 py-3">
           <p className="text-[11px] text-slate-600">
             🦉 이슈 업로드 완료!

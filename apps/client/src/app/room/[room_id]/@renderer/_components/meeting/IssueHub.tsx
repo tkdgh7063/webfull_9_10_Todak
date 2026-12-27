@@ -25,6 +25,7 @@ export default function IssueHub({
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [modal, setModal] = useState<'none' | 'review' | 'complete'>('none');
   const [completedIssues, setCompletedIssues] = useState<ActionItem[]>([]);
+  const [isMinutesSaveFailed, setIsMinutesSaveFailed] = useState(false);
 
   // 발행된 투두 조회 → title 기준으로 비활성화
   const { data: issuedTodos, refetch: refetchTodos } = useQuery({
@@ -179,7 +180,15 @@ export default function IssueHub({
 
             setSelected(new Set());
             onActionItemsChange(updatedItems);
-            await onSaveWithItems(updatedItems);
+
+            // 이슈는 이미 발행됐으므로, 회의록 저장에 실패해도 완료 창으로 넘어간다
+            try {
+              await onSaveWithItems(updatedItems);
+              setIsMinutesSaveFailed(false);
+            } catch (e) {
+              console.error('❌ 회의록 저장 에러:', e);
+              setIsMinutesSaveFailed(true);
+            }
 
             // 투두 목록 갱신
             await refetchTodos();
@@ -194,6 +203,7 @@ export default function IssueHub({
       {modal === 'complete' && (
         <CompleteModal
           issues={completedIssues}
+          isMinutesSaveFailed={isMinutesSaveFailed}
           onClose={() => {
             setModal('none');
           }}

@@ -33,7 +33,7 @@ export interface ActionItem {
   assignee: {
     id: string;
     github_username: string;
-    avatar_url: string;
+    avatar_url: string | null;
   } | null;
 }
 

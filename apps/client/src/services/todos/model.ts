@@ -22,10 +22,10 @@ export interface Todo {
 
 export interface TodoItem {
   title: string;
-  body?: string | null;
+  body?: string;
   labels: string[];
-  assignee_id?: string | null;
-  minutes_id?: string | null;
+  assignee_id?: string;
+  minutes_id?: string;
   create_issue: boolean;
 }
 
